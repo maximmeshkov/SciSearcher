@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -182,6 +183,44 @@ class WorkflowTest(unittest.TestCase):
         finally:
             finish_search.set()
         self.wait_for_run(library)
+        self.assertEqual(self.downloads, [COPY])
+
+    def test_finishing_search_does_not_reclaim_a_pdf_being_downloaded(self):
+        received_page = threading.Event()
+        release_search = threading.Event()
+        download_started = threading.Event()
+        release_download = threading.Event()
+
+        def search(*_):
+            yield [{"title": "Load-pull RF experiment", "doi": SAMPLE_DOI,
+                    "pdf_url": COPY, "license": "cc-by"}]
+            received_page.set()
+            self.assertTrue(release_search.wait(8))
+
+        def download(url, _, *, accept):
+            self.assertEqual((url, accept), (COPY, "application/pdf"))
+            self.downloads.append(url)
+            download_started.set()
+            self.assertTrue(release_download.wait(8))
+            return self.pdf
+
+        self.indexer.search = search
+        self.indexer.download = download
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                library = self.add_library("RF", ["load-pull"], [{"kind": "openalex"}])
+                self.assertTrue(received_page.wait(4))
+                worker = pool.submit(self.indexer.discovery.run_once)
+                self.assertTrue(download_started.wait(4))
+                release_search.set()
+                self.assertEqual(self.wait_for_run(library)["downloaded"], 0)
+                self.assertEqual(self.downloads, [COPY])
+            finally:
+                release_search.set()
+                release_download.set()
+            self.assertTrue(worker.result(timeout=4))
+        article, = self.request(f"/api/libraries/{library}/articles")["items"]
+        self.assertTrue(article["local_pdf"])
         self.assertEqual(self.downloads, [COPY])
 
     def test_library_accepts_a_long_topic_and_exclusion_list(self):
