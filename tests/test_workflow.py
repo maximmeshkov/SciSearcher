@@ -28,7 +28,7 @@ EXCLUDED_DOI = "10.1234/load-pull.3"
 COPY = "https://papers.example.net/gallium.pdf"
 
 
-def pdf_sample():
+def pdf_sample(text='Load-pull was measured at 10 GHz.'):
     writer = PdfWriter()
     page = writer.add_blank_page(400, 500)
     name = NameObject
@@ -36,7 +36,7 @@ def pdf_sample():
         name("/F1"): DictionaryObject({name("/Type"): name("/Font"), name("/Subtype"): name("/Type1"),
                                       name("/BaseFont"): name("/Helvetica")})})})
     stream = DecodedStreamObject()
-    stream.set_data(b"BT /F1 12 Tf 40 450 Td (Load-pull was measured at 10 GHz.) Tj ET")
+    stream.set_data(f"BT /F1 12 Tf 40 450 Td ({text}) Tj ET".encode("ascii"))
     page.replace_contents(stream)
     buffer = io.BytesIO()
     writer.write(buffer)

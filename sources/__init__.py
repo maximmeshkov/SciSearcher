@@ -26,7 +26,7 @@ _BUILTIN_MODULES = (
     "ieee",
     "arxiv", "pubmed", "semantic_scholar", "cyberleninka",
     "microwave", "circuit_analysis", "rf_circuit",
-    "ieeexplore", "google_scholar", "researchgate", "libgen", "sci_hub",
+    "ieeexplore", "google_scholar", "researchgate", "libgen", "sci_hub", "focus_microwaves",
 )
 
 
@@ -35,10 +35,12 @@ def _validate(module):
     dumps(spec, allow_nan=False)  # The same schema is returned by GET /api/sources.
     if not (isinstance(spec, dict) and re.fullmatch(r"[a-z][a-z0-9_\-]*", spec.get("kind", ""))
             and isinstance(spec.get("label"), str) and spec["label"].strip()
-            and isinstance(spec.get("description"), str) and spec.get("mode") in ("feed", "search", "browser")
-            and isinstance(spec.get("fields"), list) and type(spec.get("export_abstract", True)) is bool
-            and (spec["mode"] == "browser" or callable(getattr(module, "search", None)))):
+            and isinstance(spec.get("description"), str) and spec.get("mode") in ("feed", "search", "browser", "copy")
+            and isinstance(spec.get("fields"), list) and type(spec.get("export_abstract", True)) is bool):
         raise ValueError("SPEC/search")
+    required_method = {"feed": "search", "search": "search", "copy": "resolve_copy"}.get(spec["mode"])
+    if required_method and not callable(getattr(module, required_method, None)):
+        raise ValueError(required_method)
     keys = {"kind"}
     for field in spec["fields"]:
         key = field["key"]
@@ -84,7 +86,7 @@ _REGISTRY = _load_registry()
 
 def source_specs() -> list[SourceSpec]:
     """Return the descriptions and configuration fields for all registered adapters."""
-    return deepcopy([module.SPEC for module in _REGISTRY.values()])
+    return deepcopy([module.SPEC for module in _REGISTRY.values() if module.SPEC["mode"] != "copy"])
 
 
 def lookup_publication(value, get):
@@ -110,7 +112,7 @@ def pdf_error(source, error):
     return f"{source}: ошибка получения PDF"
 
 
-def resolved_pdf(doi, external_ids, get, read_pdf, errors, *, skip=(), fallback=None):
+def resolved_pdf(doi, external_ids, get, read_pdf, errors, *, skip=(), fallback=None, title=""):
     """Try independent resolver modules, returning (bytes, (public URL, license)) or None."""
     seen = set(skip)
 
@@ -141,8 +143,17 @@ def resolved_pdf(doi, external_ids, get, read_pdf, errors, *, skip=(), fallback=
             except Exception as error:
                 if message := pdf_error(kind, error):
                     errors.append(message)
-    if fallback:
-        return read(fallback, "PDF")
+    if fallback and (found := read(fallback, "PDF")):
+        return found
+    if title:
+        for kind, module in _REGISTRY.items():
+            if copy := getattr(module, "resolve_copy", None):
+                try:
+                    if found := copy(title, get, read_pdf):
+                        return found
+                except Exception as error:
+                    if message := pdf_error(kind, error):
+                        errors.append(message)
     return None
 
 
@@ -153,6 +164,8 @@ def fetch(source: dict, keyword: str, since: date, limit: int, *, get: Getter | 
         raise ValueError("Неизвестный источник")
     if _REGISTRY[kind].SPEC["mode"] == "browser":
         raise ValueError("Этот поиск открывается в браузере.")
+    if _REGISTRY[kind].SPEC["mode"] == "copy":
+        raise ValueError("Этот источник ищет PDF по уже найденной статье.")
     limit = max(1, min(int(limit), 100))
     getter = get_bytes if get is None else get
     try:

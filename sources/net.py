@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import http.client
 import ipaddress
 import socket
 import ssl
 import time
+import zlib
+from io import BytesIO
 from urllib.parse import quote, urljoin, urlsplit
 
 from .types import SourceUnavailable
@@ -116,7 +119,8 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
                 length = response.getheader("Content-Length")
                 if length and length.isdecimal() and int(length) > limit:
                     raise ValueError(f"{host}: ответ превышает {limit} байт")
-                if response.getheader("Content-Encoding", "identity").lower() != "identity":
+                encoding = response.getheader("Content-Encoding", "identity").strip().lower()
+                if encoding not in {"identity", "gzip"}:
                     raise ValueError(f"{host}: неподдерживаемый Content-Encoding")
 
                 body = bytearray()
@@ -130,6 +134,15 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
                     body.extend(block)
                 if len(body) > limit:
                     raise ValueError(f"{host}: ответ превышает {limit} байт")
+                if encoding == "gzip":
+                    try:
+                        with gzip.GzipFile(fileobj=BytesIO(body)) as stream:
+                            decoded = stream.read(limit + 1)
+                    except (gzip.BadGzipFile, EOFError, zlib.error):
+                        raise ValueError(f"{host}: повреждённый gzip-ответ") from None
+                    if len(decoded) > limit:
+                        raise ValueError(f"{host}: распакованный ответ превышает {limit} байт")
+                    return decoded
                 return bytes(body)
         except (OSError, http.client.HTTPException) as error:
             failure = TemporaryFetchError if isinstance(error, TimeoutError) else ValueError

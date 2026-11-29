@@ -290,7 +290,8 @@ class Indexer:
         except Exception as direct_error:
             errors = [pdf_error("PDF", direct_error) or "Ссылка на PDF больше не доступна."]
         found = resolved_pdf(article["doi"], lambda kind: self.catalog.source_ids(article["id"], kind),
-                             self.download, self.read_pdf, errors, skip=[article["pdf_url"]])
+                             self.download, self.read_pdf, errors, skip=[article["pdf_url"]],
+                             title=article["title"])
         if found:
             return found
         raise ValueError(" · ".join(dict.fromkeys(errors)))

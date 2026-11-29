@@ -66,7 +66,7 @@ class Discovery:
 
     def _claim(self):
         with self.catalog.connection(write=True) as db:
-            item = db.execute(f"""SELECT a.id,a.doi,a.pdf_url,a.license,a.download_status,
+            item = db.execute(f"""SELECT a.id,a.doi,a.title,a.pdf_url,a.license,a.download_status,
                     COALESCE(d.attempts,0) AS attempts
                 FROM articles a LEFT JOIN discovery d ON d.article_id=a.id
                 WHERE {MISSING} AND COALESCE(d.status,'') <> 'checking'
@@ -93,7 +93,8 @@ class Discovery:
         else:
             fallback = (item["pdf_url"], item["license"], item["pdf_url"]) if item["pdf_url"] else None
             found = resolved_pdf(item["doi"], lambda kind: self.catalog.source_ids(item["id"], kind),
-                                 self.indexer.download, self.indexer.read_pdf, errors, fallback=fallback)
+                                 self.indexer.download, self.indexer.read_pdf, errors, fallback=fallback,
+                                 title=item["title"])
         if found and self.indexer.store_pdf(item["id"], found[0], provenance=found[1]):
             return "found", ""
         return ("failed", " · ".join(errors)[:500]) if errors else ("no_copy", "")

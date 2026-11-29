@@ -17,7 +17,7 @@ class SourceSpec(TypedDict):
     kind: str
     label: str
     description: str
-    mode: Literal["search", "feed", "browser"]
+    mode: Literal["search", "feed", "browser", "copy"]
     lookup: NotRequired[Literal["keyword", "doi"]]
     template: NotRequired[str]
     fields: list[Field]
