@@ -17,6 +17,40 @@ TITLE = "Envelope Load-Pull Characterization of a Broadband Class F Amplifier"
 
 
 class PublicCopiesTest(unittest.TestCase):
+    def test_automatic_queue_tries_public_copy_after_truncated_pdf(self):
+        direct = "https://publisher.example.org/paper.pdf"
+        good = pdf_sample(TITLE + ". Calibrated with a sliding tuner.")
+        requests = []
+
+        def download(url, _limit, *, accept):
+            requests.append(url)
+            if url == direct:
+                return good[:100]
+            if url == CATALOG:
+                return (f'<a class="js-document" href="{COPY}">'
+                        f'<p class="document-title">{TITLE}</p></a>').encode()
+            if url == COPY:
+                return good
+            raise ValueError("HTTP 404")
+
+        with tempfile.TemporaryDirectory() as work:
+            catalog = Catalog(Path(work) / "catalog.sqlite3")
+            library = catalog.save_library(library_config({
+                "name": "Load-pull", "keywords": ["load-pull"], "sources": [{"kind": "crossref"}],
+                "enabled": True, "download_open_access": True,
+            }))["id"]
+            article, _ = catalog.add_article(library, standardized({
+                "title": TITLE, "doi": "10.1109/example.1234", "pdf_url": direct,
+            }, {"kind": "crossref"}))
+            indexer = Indexer(catalog, download=download)
+            self.assertTrue(indexer.discovery.run_once())  # no explicit request to fetch the PDF
+            self.assertIn(COPY, requests)
+            self.assertIn(TITLE, catalog.article(article)["body"])
+            self.assertIn("sliding tuner", catalog.article(article)["body"])
+            digest = catalog.attachment(article, "pdf")
+            self.assertEqual(catalog.files.path(digest).read_bytes(), good)
+            self.assertEqual(catalog.article(article)["pdf_url"], COPY)
+
     def test_catalogue_fallback_verifies_pdf_identity_and_attaches_full_text(self):
         def card(url, title):
             return f'<a class="category-item js-document" href="{url}"><div><p class="document-title text">{title}</p></div></a>'

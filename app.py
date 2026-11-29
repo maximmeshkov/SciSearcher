@@ -13,9 +13,12 @@ import threading
 import uuid
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from itertools import chain
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from pypdf import PdfReader
 
 from catalog import Catalog, content_kind, normalize, normalize_doi
 from documents import chunks, djvu_to_pdf, extract, from_mineru, has_signature, pdf_page_png
@@ -267,6 +270,14 @@ class Indexer:
         raw = self.download(url, MAX_DOWNLOAD_BYTES, accept="application/pdf")
         if not has_signature("pdf", raw[:1024]):
             raise ValueError("Сервер вернул файл, который не похож на PDF.")
+        # Reject broken downloads before they occupy the attachment slot. Scans
+        # with intact pages remain eligible for OCR; no text extraction here.
+        try:
+            pages = len(PdfReader(BytesIO(raw)).pages)
+        except Exception as error:
+            raise ValueError("Получен повреждённый или нечитаемый PDF.") from error
+        if not pages:
+            raise ValueError("Получен PDF без страниц.")
         return raw
 
     def store_pdf(self, article_id, raw, provenance=None):
