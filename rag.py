@@ -129,8 +129,12 @@ def clean_settings(data):
             raise ValueError("Выберите поддерживаемый режим генерации.")
         if type(p["max_tokens"]) is not int or not 32 <= p["max_tokens"] <= 4096:
             raise ValueError("Лимит ответа должен быть от 32 до 4096 токенов.")
-        if type(p["concurrency"]) is not int or not 1 <= p["concurrency"] <= 16:
-            raise ValueError("Число параллельных запросов должно быть от 1 до 16.")
+        for field in ("concurrency", "embedding_concurrency", "chat_concurrency"):
+            if field != "concurrency" and field in raw:
+                p[field] = raw[field]
+            value = p.get(field, 1)
+            if type(value) is not int or not 1 <= value <= 16:
+                raise ValueError("Число параллельных запросов для сервера и моделей должно быть от 1 до 16.")
         p["enabled"] = raw.get("enabled", True)
         p["days"] = raw.get("days", list(range(7)))
         if type(p["priority"]) is not int or not 0 <= p["priority"] <= 9999 or type(p["enabled"]) is not bool:
@@ -199,6 +203,7 @@ class Rag:
         self._slots = threading.Condition(self._lock)
         self._cooldown = {}
         self._active = {}
+        self._active_models = {}
         self._waiters = {}
         self._verified = {}
         self._worker = threading.Lock()
@@ -311,32 +316,54 @@ class Rag:
 
     def _model(self, settings, role, model, route, payload, decode, *, strict=True, background=False):
         key = role + "_model"
-        candidates = [p for p in settings["profiles"] if p["enabled"] and p[key]
-                      and (not strict or p[key] == model) and in_window(p)]
+        enabled = [p for p in settings["profiles"] if p["enabled"]]
+        candidates = [p for p in enabled if p[key] and (not strict or p[key] == model) and in_window(p)]
+        if strict and not any(p[key] == model for p in enabled):
+            name = "эмбеддингов" if role == "embedding" else "ответа"
+            raise RagUnavailable(f"Ни один включённый профиль не настроен на модель {name} «{model}».")
+        server_limits, model_limits = {}, {}
+        for profile in enabled:
+            url = profile["base_url"]
+            total = profile.get("concurrency", 1)
+            server_limits[url] = min(server_limits.get(url, total), total)
+            for model_role in ("embedding", "chat"):
+                model_id = profile[model_role + "_model"]
+                if model_id:
+                    cap = profile.get(model_role + "_concurrency", total)
+                    slot = (url, model_id)
+                    model_limits[slot] = min(model_limits.get(slot, cap), cap)
+
+        def available(profile):
+            url, name = profile["base_url"], profile[key]
+            return (self._active.get(url, 0) < server_limits[url]
+                    and self._active_models.get((url, name), 0) < model_limits[url, name])
+
         with self._lock:
-            candidates.sort(key=lambda p: (self._active.get(p["base_url"], 0) >= p.get("concurrency", 1),
-                                           p[key] != model, p["priority"]))
+            candidates.sort(key=lambda p: (not available(p), p[key] != model, p["priority"]))
         errors = []
         for index,p in enumerate(candidates):
             url = p["base_url"]
             service = (url, role, p[key])
+            model_slot = (url, p[key])
             with self._slots:
-                if self._cooldown.get(service, 0) > time.monotonic():
+                if max(self._cooldown.get(service, 0), self._cooldown.get(url, 0)) > time.monotonic():
                     errors.append(p["name"] + ": ожидание повторной попытки")
                     continue
-                def available():
-                    return self._active.get(url, 0) < p.get("concurrency", 1)
-                if not available() and not background and index == len(candidates)-1:
+                if not available(p) and not background and index == len(candidates)-1:
                     # Interactive requests get the next available slot after the current background batch.
                     self._waiters[url] = self._waiters.get(url, 0) + 1
                     try:
-                        self._slots.wait_for(available, timeout=35)
+                        self._slots.wait_for(lambda: available(p), timeout=35)
                     finally:
                         self._waiters[url] -= 1
-                if not available() or (background and self._waiters.get(url)) or not in_window(p):
+                if max(self._cooldown.get(service, 0), self._cooldown.get(url, 0)) > time.monotonic():
+                    errors.append(p["name"] + ": ожидание повторной попытки")
+                    continue
+                if not available(p) or (background and self._waiters.get(url)) or not in_window(p):
                     errors.append(p["name"] + ": сервер занят")
                     continue
                 self._active[url] = self._active.get(url, 0) + 1
+                self._active_models[model_slot] = self._active_models.get(model_slot, 0) + 1
             try:
                 secret = os.getenv("RAG_API_KEY") if p["base_url"] == model_base() else None
                 headers = {"Authorization": f"Bearer {secret}"} if secret else {}
@@ -360,10 +387,12 @@ class Rag:
             except (RagUnavailable, ValueError, KeyError, TypeError, IndexError) as e:
                 errors.append(f"{p['name']}: {e}" if isinstance(e, RagUnavailable) else f"{p['name']}: неверный формат ответа")
                 with self._lock:
-                    self._cooldown[service] = time.monotonic() + 30
+                    limit_scope = url if isinstance(e, HttpFailure) and e.status == 429 else service
+                    self._cooldown[limit_scope] = time.monotonic() + 30
             finally:
                 with self._slots:
                     self._active[url] -= 1
+                    self._active_models[model_slot] -= 1
                     self._slots.notify_all()
         raise RagUnavailable(" / ".join(errors) or f"Нет активного профиля {role} для модели и текущего окна.")
 
@@ -532,11 +561,14 @@ class Rag:
                 coalesce(sum(CASE WHEN i.revision=d.revision AND i.scope=d.scope THEN i.points ELSE 0 END),0)
                 FROM rag_documents d LEFT JOIN rag_index i ON i.article_id=d.article_id AND i.collection=?""" + scope,
                 (name, library_id) if library_id is not None else (name,)).fetchone()
-        state = ("unconfigured" if not endpoint or not model else "waiting" if self.last_error else
+        problem = self.last_error
+        if endpoint and model and not any(p["enabled"] and p["embedding_model"] == model for p in settings["profiles"]):
+            problem = f"Ни один включённый профиль не настроен на модель эмбеддингов «{model}»."
+        state = ("unconfigured" if not endpoint or not model else "waiting" if problem else
                  "indexing" if self._running or full > indexed else "idle")
         return {"state": state, "full_text": full, "indexed": indexed, "pending": full-indexed,
                 "qdrant_url":endpoint, "chunks": points, "collection": name if endpoint else "", "embedding_model": model,
-                "last_error": self.last_error if endpoint else "Укажите адрес внешнего Qdrant в настройках RAG."}
+                "last_error": problem if endpoint else "Укажите адрес внешнего Qdrant в настройках RAG."}
 
     def _visible(self, db, library_id, article_id):
         return db.execute("""SELECT a.id,a.title,a.doi,a.url,a.venue,a.published,r.revision,

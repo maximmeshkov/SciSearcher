@@ -273,7 +273,7 @@ function renderLibrary() {
   const canSearch = Boolean(sources.length && library.keywords.length);
   const schedule = !library.keywords.length ? "Автосбор ждёт поисковые фразы" :
     library.enabled ? "Автосбор" : "Поиск по кнопке";
-  byId("library-summary").textContent = sources.length ? sources.join(", ") + " · " + schedule
+  byId("library-summary").textContent = sources.length ? "Источников " + sources.length + " · " + schedule
     : library.browser_sources?.length ? "Ручной поиск на сайтах · импорт по ссылке или из файла"
     : "Пополнение по ссылке или из файла";
   byId("run-library").hidden = !canSearch;
@@ -296,10 +296,18 @@ function renderLibrary() {
   const last = library.last_run_at ? (active ? "Запущено " : "Последний запуск ") + timestamp(library.last_run_at) : "";
   const next = !active && library.next_search_at ? "Следующий поиск " + timestamp(library.next_search_at) : "";
   byId("run-meta").textContent = [last, next].filter(Boolean).join(" · ");
-  const noFiles = library.no_pdf_count && !library.full_text_count;
-  show(byId("run-text-status"), noFiles ? (active && library.download_open_access
-    ? "Карточки уже в каталоге. Поиск открытых PDF идёт параллельно."
-    : "Для извлечения текста нужен PDF. Ход проверки копий виден в разделе «Без полного текста».") : "", "secondary");
+  const progress = library.last_progress;
+  const detail = status === "queued" ? "Ждёт запуска"
+    : status === "running" ? runProgress(progress) || "Запуск сборщика…" : "";
+  const counts = progress?.stage && status === "running"
+    ? " · добавлено " + numberFormat.format(progress.added) + " · сохранено PDF " + numberFormat.format(progress.downloaded)
+    : "";
+  show(byId("run-text-status"), detail + counts, "secondary");
+  byId("runs-file-summary").textContent = "В библиотеке сейчас " + numberFormat.format(library.article_count) +
+    " карточек · с локальным файлом " + numberFormat.format(library.pdf_count) +
+    " · с извлечённым текстом " + numberFormat.format(library.full_text_count) +
+    ". Фоновая очередь может сохранять PDF после окончания поиска.";
+  if (!library.download_open_access) show(byId("run-download-status"), "Автозагрузка открытых PDF выключена.", "secondary");
   byId("run-library").disabled = status === "queued" || status === "running";
 }
 
@@ -513,24 +521,26 @@ function updateEditor() {
 }
 
 function renderSourceChoices() {
-  const primary = ["ieee", "microwave", "openalex", "arxiv"];
-  const other = byId("editor-other-sources");
+  const automatic = byId("editor-auto-sources");
   const browser = byId("editor-browser-sources");
-  const starters = byId("editor-primary-sources");
-  for (const group of [starters, other, browser]) group.replaceChildren();
-  const specs = [...state.sourceTypes].sort((a, b) => {
-    const rank = (kind) => primary.includes(kind) ? primary.indexOf(kind) : primary.length;
-    return rank(a.kind) - rank(b.kind);
-  });
+  for (const group of [automatic, browser]) group.replaceChildren();
+  const specs = [...state.sourceTypes].sort((a, b) => a.label.localeCompare(b.label, "ru"));
   for (const type of specs) {
     const input = make("input");
     input.type = "checkbox";
     input.value = type.kind;
     input.dataset.sourceChoice = "";
     const label = make("label", "checkbox source-choice");
-    label.append(input, make("span", "", type.label));
+    const caption = make("span", "", type.label);
+    const notes = {
+      openalex: "Каталог публикаций и ссылки на открытые копии",
+      researchgate: "Открывает поиск по фразе на сайте",
+      sci_hub: "Открывает ссылку по DOI из карточки",
+    };
+    if (notes[type.kind]) caption.append(make("small", "source-note", notes[type.kind]));
+    label.append(input, caption);
     if (type.description) label.title = type.description;
-    const group = type.mode === "browser" ? browser : primary.includes(type.kind) ? starters : other;
+    const group = type.mode === "browser" ? browser : automatic;
     group.append(label);
     input.addEventListener("change", () => {
       if (input.checked) {
@@ -640,11 +650,9 @@ async function showEditor(library) {
   byId("editor-query").open = true;
   byId("editor-source-settings").open = false;
   byId("editor-schedule").open = false;
-  byId("editor-browser").open = false;
   byId("editor-parameters").open = false;
   renderSourceChoices();
   updateEditor();
-  byId("editor-other").open = Boolean(byId("editor-other-sources").querySelector(":checked"));
   show(byId("editor-error"), "");
   modal("library-dialog");
   fields.name.focus();
@@ -726,6 +734,16 @@ async function runNow() {
   }
 }
 
+function runProgress(progress) {
+  if (!progress?.stage) return "";
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(progress.since)) / 1000));
+  const elapsed = seconds >= 60 ? Math.floor(seconds / 60) + " мин " + seconds % 60 + " с" : seconds + " с";
+  if (progress.stage === "pdf") return "Проверка прямых ссылок на PDF · " + elapsed;
+  return "Запрос " + progress.query + " из " + progress.queries + " · " + progress.source +
+    (progress.keyword ? " · «" + progress.keyword + "»" : "") +
+    " · страниц получено " + progress.page + " · ожидание " + elapsed;
+}
+
 async function loadRuns() {
   const id = state.id;
   const request = ++state.runRequest;
@@ -734,7 +752,7 @@ async function loadRuns() {
     const runs = await api(libraryPath(id) + "/runs");
     if (request !== state.runRequest || id !== state.id) return;
     const signature = JSON.stringify(runs);
-    if (list.dataset.signature === signature) return;
+    if (list.dataset.signature === signature && !runs.some((run) => run.status === "running")) return;
     const openErrors = new Set(Array.from(list.querySelectorAll("details[open]"), (item) => item.dataset.runId));
     list.dataset.signature = signature;
     list.replaceChildren();
@@ -749,7 +767,10 @@ async function loadRuns() {
         make("span", "secondary", timestamp(run.started_at)));
       item.append(header, make("p", "run-stats",
         "Карточек найдено " + (run.found ?? 0) + " · Добавлено " + (run.added ?? 0) +
-        " · PDF скачано за запуск " + (run.downloaded ?? 0)));
+        (run.progress?.stage ? " · Автоматически сохранено PDF за время поиска " + run.downloaded : "")));
+      if (run.status === "running" && run.progress?.stage) {
+        item.append(make("p", "secondary", runProgress(run.progress)));
+      }
       if (run.errors?.length) {
         const details = make("details");
         details.dataset.runId = String(run.id);
@@ -1099,6 +1120,7 @@ function resetResearch() {
   byId("stat-indexed").textContent = "—";
   byId("connect-index").hidden = true;
   byId("discovery-status").textContent = "Поиск доступных копий для статей библиотеки.";
+  show(byId("run-download-status"), "");
 }
 
 const indexStates = {
@@ -1124,6 +1146,13 @@ async function loadIndexStatus() {
       ].filter(([key]) => discovery[key] > 0);
       byId("discovery-status").textContent = counters.map(([key, label]) =>
         label + " · " + numberFormat.format(discovery[key])).join(" / ") || "Очередь поиска доступных копий пуста.";
+      if (selected()?.download_open_access) {
+        show(byId("run-download-status"),
+          "Открытые PDF · сохранено автоматически " + numberFormat.format(discovery.recovered || 0) +
+          " · в очереди " + numberFormat.format(discovery.queued || 0) +
+          " · проверяется " + numberFormat.format(discovery.checking || 0) +
+          " · ещё не проверено " + numberFormat.format(discovery.unchecked || 0), "secondary");
+      }
     }
     if (Number.isInteger(result.indexed) && Number.isInteger(result.full_text)) {
       details.push("В индексе " + numberFormat.format(result.indexed) + " из " + numberFormat.format(result.full_text) + " полных текстов");
@@ -1397,18 +1426,32 @@ function updateModelChoices(settings) {
   if (names.has(previous)) list.value = previous;
 }
 
-function refreshModelSuggestions() {
-  const rows = [...byId("model-profiles").children];
-  for (const role of ["chat", "embedding"]) {
-    const values = rows.flatMap((row) => [
-      row.querySelector('[name="' + role + '_model"]').value.trim(),
-      ...Array.from(row.querySelector("datalist")?.options || [], (option) => option.value),
-    ]);
-    byId(role + "-choices").replaceChildren(...Array.from(new Set(values.filter(Boolean)), (value) => new Option(value, value)));
-  }
+function populateModelSelect(select, values) {
+  select.replaceChildren(new Option("Выбрать модель…", ""), ...values.map((value) => new Option(value, value)));
+  select.hidden = !values.length;
 }
 
-let profileSequence = 0;
+function refreshModelSuggestions() {
+  const rows = [...byId("model-profiles").children].filter((row) => row.querySelector('[name="enabled"]').checked);
+  const notes = [];
+  for (const role of ["embedding", "chat"]) {
+    const names = new Set(rows.map((row) => row.querySelector('[name="' + role + '_model"]').value.trim()).filter(Boolean));
+    populateModelSelect(byId(role + "-choices"), [...names]);
+    const preferred = byId(role + "-model").value.trim();
+    if (preferred && !names.has(preferred)) notes.push(role === "embedding"
+      ? "Для модели индекса «" + preferred + "» нет включённого профиля. Новые тексты будут ждать."
+      : "Для модели ответа «" + preferred + "» нет включённого профиля. Ответ может дать другая доступная модель.");
+  }
+  show(byId("model-routing-note"), notes.join(" "), "secondary");
+}
+
+for (const role of ["embedding", "chat"]) {
+  byId(role + "-choices").addEventListener("change", (event) => {
+    if (event.target.value) byId(role + "-model").value = event.target.value;
+    refreshModelSuggestions();
+  });
+  byId(role + "-model").addEventListener("input", refreshModelSuggestions);
+}
 function addProfile(profile, savedIndex) {
   const row = byId("profile-template").content.firstElementChild.cloneNode(true);
   profile ||= {
@@ -1417,7 +1460,8 @@ function addProfile(profile, savedIndex) {
     days: [0, 1, 2, 3, 4, 5, 6], start: "", end: "", timezone: "Europe/Moscow",
   };
   const field = (key) => row.querySelector('[name="' + key + '"]');
-  for (const key of ["name", "base_url", "embedding_model", "chat_model", "start", "end", "timezone", "priority", "concurrency"]) {
+  for (const key of ["name", "base_url", "embedding_model", "chat_model", "start", "end", "timezone", "priority",
+    "concurrency", "embedding_concurrency", "chat_concurrency"]) {
     field(key).value = profile[key] ?? (key === "concurrency" ? 1 : "");
   }
   field("enabled").checked = profile.enabled;
@@ -1441,27 +1485,46 @@ function addProfile(profile, savedIndex) {
   });
   const discovery = row.querySelector(".discover-models");
   const status = row.querySelector(".discovered-models");
-  const choices = make("datalist");
-  choices.id = "profile-models-" + (++profileSequence);
-  row.append(choices);
-  for (const role of ["embedding_model", "chat_model"]) field(role).setAttribute("list", choices.id);
+  const choices = [...row.querySelectorAll(".server-model-select")];
+  let available = null;
+  let request = 0;
+  const isSaved = () => savedIndex !== undefined && field("base_url").value.trim() === profile.base_url;
+  function showAvailable() {
+    if (!available) return;
+    const missing = choices.map((select) => field(select.dataset.modelRole + "_model").value.trim())
+      .filter((value) => value && !available.includes(value));
+    status.textContent = available.length ? "Моделей на сервере " + available.length
+      + (missing.length ? ". В списке нет: " + [...new Set(missing)].join(", ") : ".") : "Сервер вернул пустой список.";
+  }
+  for (const select of choices) {
+    const input = field(select.dataset.modelRole + "_model");
+    select.addEventListener("change", () => { if (select.value) input.value = select.value; showAvailable(); });
+    input.addEventListener("input", showAvailable);
+  }
   const updateDiscovery = () => {
-    discovery.disabled = savedIndex === undefined || field("base_url").value.trim() !== profile.base_url;
-    status.textContent = discovery.disabled ? "Для запроса списка сначала сохрани адрес сервера." : "";
+    request++;
+    available = null;
+    choices.forEach((select) => populateModelSelect(select, []));
+    discovery.disabled = !isSaved();
+    status.textContent = isSaved() ? "" : "Сохрани адрес сервера, чтобы запросить его модели.";
   };
   updateDiscovery();
   field("base_url").addEventListener("input", updateDiscovery);
   discovery.addEventListener("click", async () => {
+    const current = ++request;
     discovery.disabled = true;
     status.textContent = "Запрашиваем список моделей…";
     try {
       const result = await api("/api/rag/profiles/" + savedIndex + "/models");
-      choices.replaceChildren(...result.models.map((name) => new Option(name, name)));
-      status.textContent = result.models.length ? "Доступно моделей · " + result.models.length + ". Выбери нужные в полях выше."
-        : "Сервер вернул пустой список.";
-      refreshModelSuggestions();
-    } catch (error) { status.textContent = error.message; }
-    finally { discovery.disabled = field("base_url").value.trim() !== profile.base_url; }
+      if (current !== request) return;
+      available = result.models;
+      choices.forEach((select) => populateModelSelect(select, available));
+      showAvailable();
+    } catch (error) {
+      if (current === request) status.textContent = error.message;
+    } finally {
+      if (current === request) discovery.disabled = !isSaved();
+    }
   });
   row.addEventListener("change", refreshModelSuggestions);
   byId("model-profiles").append(row);
@@ -1477,6 +1540,9 @@ function readProfile(row) {
   };
   for (const key of ["name", "base_url", "embedding_model", "chat_model", "start", "end", "timezone"]) {
     profile[key] = field(key).value.trim();
+  }
+  for (const key of ["embedding_concurrency", "chat_concurrency"]) {
+    if (field(key).value) profile[key] = Number(field(key).value);
   }
   return profile;
 }
@@ -1573,6 +1639,7 @@ byId("retry-library").addEventListener("click", () => resolveFullText(null));
 updateView();
 if (state.view === "research") void api("/api/rag/settings").then(updateModelChoices).catch(() => {});
 void loadSourceTypes().catch(() => null).then(refreshLibraries);
+void api("/api/info").then(({version}) => show(byId("app-version"), version, "brand-caption app-version")).catch(() => {});
 setInterval(() => {
   if (document.visibilityState === "visible") {
     void refreshLibraries();

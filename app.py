@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from pypdf import PdfReader
 
-from catalog import Catalog, content_kind, normalize, normalize_doi
+from catalog import Catalog, content_kind, normalize, normalize_doi, now
 from documents import chunks, djvu_to_pdf, extract, from_mineru, has_signature, pdf_page_png
 from discovery import Discovery
 from mineru import MinerU
@@ -289,7 +289,7 @@ class Indexer:
                 problem = str(error)
         with self.catalog.files.stage([raw]) as (digest, staged):
             stored = self.catalog.attach(article_id, "pdf", digest, body, only_missing=True,
-                                         error=problem, provenance=provenance, staged=staged)
+                                         error=problem, provenance=provenance, staged=staged, automatic_pdf=True)
         if stored and self.parser:
             self.catalog.queue_parse(article_id)
             self.parse_wake.set()
@@ -317,11 +317,29 @@ class Indexer:
                 logging.exception("Сбой планировщика")
             self.wake.wait(15)
 
+    def schedule_collection(self, library_id):
+        rows = self.catalog.libraries(library_id)
+        if not rows:
+            raise LookupError("Библиотека не найдена.")
+        library = rows[0]
+        if library["sources"] and not library["keywords"]:
+            raise ValueError("Задайте поисковые фразы в настройках библиотеки.")
+        status = self.catalog.queue(library_id)
+        self.wake.set()
+        return {"status": status}
+
+    def collection_status(self, library_id):
+        if not (rows := self.catalog.libraries(library_id)):
+            raise LookupError("Библиотека не найдена.")
+        runs = self.catalog.runs(library_id)
+        return {"library": rows[0], "run": runs[0] if runs else None,
+                "pdf_queue": self.discovery.status(library_id), "index": self.rag.status(library_id)}
+
     def run_next(self):
         run = self.catalog.claim()
         if run is None:
             return False
-        found, added, downloaded = set(), 0, 0
+        found, added = set(), 0
         errors = []
         successful_queries = 0
         status = "error"
@@ -332,6 +350,9 @@ class Indexer:
             since = date.today() - timedelta(days=days) if days else date.min
             specs = {spec["kind"]: spec for spec in source_specs()}
             sources = cfg["sources"] if cfg["keywords"] else []
+            total_queries = sum(1 if specs.get(source["kind"], {}).get("mode") == "feed"
+                                else len(cfg["keywords"]) for source in sources)
+            query_number = 0
             for source in sources:
                 spec = specs.get(source["kind"])
                 if not spec:
@@ -341,13 +362,18 @@ class Indexer:
                 if "url" in source:
                     label += " " + urlsplit(source["url"]).hostname
                 terms = [""] if spec["mode"] == "feed" else cfg["keywords"]
-                for keyword in terms:
+                for term_index, keyword in enumerate(terms, 1):
+                    query_number += 1
+                    progress = {"stage": "search", "source": label, "keyword": keyword, "page": 0,
+                                "query": query_number, "queries": total_queries, "since": now()}
+                    self.catalog.run_progress(run["id"], progress, len(found), added)
                     try:
                         rows = self.search(source, keyword, since, PAGE_SIZE)
                         pages = iter((rows,)) if isinstance(rows, list) else iter(rows)
                     except Exception as error:
                         errors.append(f"{label} · {keyword or 'лента'} — {str(error)[:300]}")
                         if isinstance(error, SourceUnavailable):
+                            query_number += len(terms) - term_index
                             break
                         continue
                     unavailable = False
@@ -382,19 +408,22 @@ class Indexer:
                                 added += new_membership
                                 if new_membership and cfg["enabled"] and cfg["download_open_access"]:
                                     self.discovery.wake.set()
+                        progress["page"] += 1
+                        progress["since"] = now()
+                        self.catalog.run_progress(run["id"], progress, len(found), added)
                     if unavailable:
+                        query_number += len(terms) - term_index
                         break
             if cfg["download_open_access"]:
+                self.catalog.run_progress(run["id"], {"stage": "pdf", "since": now()}, len(found), added)
                 for _ in range(DOWNLOAD_LIMIT):
                     if self.stop.is_set() or not (result := self.discovery.run_direct(cfg["id"])):
                         break
                     article_id, state, detail = result
                     if state == "failed":
                         errors.append(f"Статья {article_id} — загрузка PDF: {detail[:200]}")
-                    if state == "found":
-                        downloaded += 1
-                        if not self.parser and (problem := self.catalog.article(article_id)["download_error"]):
-                            errors.append(f"Статья {article_id} — {problem}")
+                    if state == "found" and not self.parser and (problem := self.catalog.article(article_id)["download_error"]):
+                        errors.append(f"Статья {article_id} — {problem}")
                 if not cfg["enabled"]:
                     self.discovery.queue_unchecked(cfg["id"])
             status = ("partial" if errors else "ok") if successful_queries or not sources else "error"
@@ -404,7 +433,7 @@ class Indexer:
         finally:
             if len(errors) > 30:
                 errors = errors[:30] + [f"Других сообщений: {len(errors) - 30}."]
-            self.catalog.finish(run, status, len(found), added, downloaded, errors)
+            self.catalog.finish(run, status, len(found), added, errors)
             self.discovery.wake.set()
         return True
 
@@ -597,8 +626,12 @@ class Api(BaseHTTPRequestHandler):
     def dispatch(self, method, path, query):
         indexer = self.server.indexer
         catalog = indexer.catalog
+        if path == "/api/info" and method == "GET":
+            self.send_json({"version": os.getenv("SCISEARCHER_VERSION", "dev")})
+            return
         if path == "/mcp" and method == "POST":
-            result = indexer.rag.mcp(self.request_json())
+            from mcp_rag import dispatch
+            result = dispatch(indexer.rag, self.request_json(), indexer=indexer)
             if result is None:
                 self.headers_for(202, "application/json", length=0)
             else:
@@ -748,11 +781,10 @@ class Api(BaseHTTPRequestHandler):
                 self.send_json({**preview, "article_id": article_id, "added": bool(added)}, 201 if added else 200)
                 return
             if method == "POST" and match[2] == "run":
-                if rows[0]["sources"] and not rows[0]["keywords"]:
-                    raise HttpError(409, "Задайте поисковые фразы в настройках библиотеки.")
-                status = catalog.queue(library_id)
-                self.server.indexer.wake.set()
-                self.send_json({"status": status}, 202)
+                try:
+                    self.send_json(indexer.schedule_collection(library_id), 202)
+                except ValueError as error:
+                    raise HttpError(409, str(error)) from error
                 return
             if method == "GET" and match[2] == "runs":
                 self.send_json(catalog.runs(library_id))

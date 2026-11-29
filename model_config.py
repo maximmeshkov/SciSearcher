@@ -40,7 +40,8 @@ def read_model_profiles(data_dir, defaults):
             raise ValueError(f"Сервер {i} в файле настройки моделей должен быть объектом.")
         common = ("name", "enabled", "priority", "days", "timezone", "chat_mode", "max_tokens")
         if set(server).difference(common, {"address", "status", "active_hours", "concurrent_requests",
-                                           "response_model", "embedding_model"}):
+                                           "response_model", "embedding_model",
+                                           "embedding_concurrency", "chat_concurrency"}):
             raise ValueError(f"Сервер {i} в файле настройки моделей содержит неизвестные поля.")
         # A recorded online/offline status is observational. Availability is checked by real requests.
         hours = server.get("active_hours", "00:00-23:59")
@@ -58,5 +59,6 @@ def read_model_profiles(data_dir, defaults):
                                                  ("response_model", "chat_model", chat)):
             value = server.get(source_key, "use_default")
             profile[target_key] = default if value == "use_default" else value
+        profile.update({key: server[key] for key in ("embedding_concurrency", "chat_concurrency") if key in server})
         profiles.append(profile)
     return {"embedding_model": embedding, "chat_model": chat, "profiles": profiles}

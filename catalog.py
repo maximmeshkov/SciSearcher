@@ -155,7 +155,8 @@ CREATE TABLE IF NOT EXISTS runs (
     found INTEGER NOT NULL DEFAULT 0,
     added INTEGER NOT NULL DEFAULT 0,
     downloaded INTEGER NOT NULL DEFAULT 0,
-    errors TEXT NOT NULL DEFAULT '[]'
+    errors TEXT NOT NULL DEFAULT '[]',
+    progress TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS runs_library ON runs (library_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS runs_active_library ON runs (library_id)
@@ -178,6 +179,8 @@ class Catalog:
                 # Older versions kept files inside the database; _move_blobs_to_files takes them out.
                 db.execute("ALTER TABLE attachments RENAME TO attachments_blob")
             db.executescript(SCHEMA)
+            if "progress" not in {row[1] for row in db.execute("PRAGMA table_info(runs)")}:
+                db.execute("ALTER TABLE runs ADD COLUMN progress TEXT NOT NULL DEFAULT '{}'")
             db.execute("INSERT OR IGNORE INTO catalog_metadata VALUES ('identity', ?)", (str(uuid.uuid4()),))
             self.identity = db.execute("SELECT value FROM catalog_metadata WHERE key = 'identity'").fetchone()[0]
             # Merges can delete the highest article ID; never allocate it again.
@@ -274,7 +277,9 @@ class Catalog:
             (SELECT COUNT(*) FROM visible_memberships m JOIN parse_queue q ON q.article_id = m.article_id
                 WHERE m.library_id = l.id AND q.status = 'failed') AS parse_failed,
             (SELECT started_at FROM runs r WHERE r.library_id = l.id ORDER BY id DESC LIMIT 1) AS last_run_at,
-            (SELECT status FROM runs r WHERE r.library_id = l.id ORDER BY id DESC LIMIT 1) AS last_status
+            (SELECT status FROM runs r WHERE r.library_id = l.id ORDER BY id DESC LIMIT 1) AS last_status,
+            (SELECT json_set(progress, '$.found', found, '$.added', added, '$.downloaded', downloaded)
+                FROM runs r WHERE r.library_id = l.id ORDER BY id DESC LIMIT 1) AS last_progress
             FROM libraries l"""
         params = ()
         if library_id is not None:
@@ -285,6 +290,7 @@ class Catalog:
                 key: row[key] for key in ("id", "article_count", "full_text_count", "pdf_count", "parse_waiting",
                                           "parse_failed", "last_run_at", "last_status","no_pdf_count","excluded_count")
             } | {"metadata_only_count": row["article_count"] - row["full_text_count"],
+                         "last_progress": json.loads(row["last_progress"] or "{}"),
                          "next_search_at": row["due_at"] if row["enabled"] else None}
                     for row in db.execute(query + " ORDER BY l.id", params)]
 
@@ -372,12 +378,17 @@ class Catalog:
                 db.execute("UPDATE runs SET status = 'running', started_at = ? WHERE id = ?", (stamp, row["id"]))
         return row
 
-    def finish(self, run, status, found, added, downloaded, errors):
+    def run_progress(self, run_id, progress, found, added):
+        with self.connection(write=True) as db:
+            db.execute("UPDATE runs SET progress=?, found=?, added=? WHERE id=? AND status='running'",
+                       (json.dumps(progress, ensure_ascii=False), found, added, run_id))
+
+    def finish(self, run, status, found, added, errors):
         finished = datetime.now(timezone.utc)
         with self.connection(write=True) as db:
-            db.execute("""UPDATE runs SET status = ?, finished_at = ?, found = ?, added = ?, downloaded = ?,
+            db.execute("""UPDATE runs SET status = ?, finished_at = ?, found = ?, added = ?,
                 errors = ? WHERE id = ?""", (status, finished.isoformat(), found, added,
-                                               downloaded, json.dumps(errors, ensure_ascii=False), run["id"]))
+                                             json.dumps(errors, ensure_ascii=False), run["id"]))
             config, due_at = db.execute("SELECT config, due_at FROM libraries WHERE id = ?",
                                         (run["library_id"],)).fetchone()
             interval = json.loads(config)["interval_hours"]
@@ -389,7 +400,8 @@ class Catalog:
     def runs(self, library_id):
         with self.connection() as db:
             rows = db.execute("SELECT * FROM runs WHERE library_id = ? ORDER BY id DESC LIMIT 30", (library_id,))
-            return [dict(row) | {"errors": json.loads(row["errors"])} for row in rows]
+            return [dict(row) | {"errors": json.loads(row["errors"]), "progress": json.loads(row["progress"])}
+                    for row in rows]
 
     def _matching_articles(self, db, keys, doi):
         hits = {}
@@ -537,7 +549,7 @@ class Catalog:
                 (reason, next_try, article_id))
 
     def attach(self, article_id, format_name, digest, text, *, only_missing=False, error="", provenance=None,
-               staged=None):
+               staged=None, automatic_pdf=False):
         """Link a stored file (by digest) to the article and set the article text from it."""
         with self.connection(write=True) as db:
             row = db.execute("SELECT body,body_format FROM articles WHERE id = ?", (article_id,)).fetchone()
@@ -556,6 +568,9 @@ class Catalog:
                 db.execute("""DELETE FROM mineru_tasks WHERE article_id=? AND digest NOT IN
                     (SELECT digest FROM attachments f WHERE f.article_id=? AND f.format IN ('pdf','djvu'))""",
                            (article_id, article_id))
+            if automatic_pdf:
+                db.execute("""UPDATE runs SET downloaded=downloaded+1 WHERE status='running' AND library_id IN
+                    (SELECT library_id FROM visible_memberships WHERE article_id=?)""", (article_id,))
             if provenance is not None:
                 db.execute("UPDATE articles SET pdf_url=?,license=? WHERE id=?", (*provenance, article_id))
             if not (format_name in ("pdf", "djvu") and row["body"] and row["body_format"] in ("md", "xml", "txt")):

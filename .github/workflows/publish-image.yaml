@@ -21,6 +21,8 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME}"
           printf 'IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
           docker build --tag "$image" \
+            --build-arg "SCISEARCHER_VERSION=$GITHUB_REF_NAME" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" .
 
@@ -65,7 +67,12 @@ jobs:
           curl --fail --silent --show-error --max-time 5 "http://$address/healthz"
           status=$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' "http://$address/")
           test "$status" = 401
+          status=$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' \
+            --json '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "http://$address/mcp")
+          test "$status" = 401
           curl --fail --silent --show-error --max-time 5 --user admin:smoke-test --output /dev/null "http://$address/"
+          curl --fail --silent --show-error --max-time 5 --user admin:smoke-test "http://$address/api/info" \
+            | jq -e --arg version "$GITHUB_REF_NAME" '.version == $version'
 
       - name: Publish to GitHub Container Registry
         env:

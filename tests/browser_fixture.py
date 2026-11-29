@@ -2,9 +2,11 @@
 import json
 import tempfile
 import threading
+import time
 from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 from app import Catalog, Indexer, make_server
 from sources import fetch_pages
@@ -25,6 +27,8 @@ def provider(url, _limit, *, accept):
     if parts.hostname == "api.crossref.org":
         if parts.path == "/works":
             phrases = parse_qs(parts.query).get("query.bibliographic", [])
+            if phrases == ["Scope test 0"]:
+                time.sleep(10)
             records = [WORK] if phrases == ["load-pull"] else []
             return json.dumps({"message": {"items": records, "total-results": len(records)}}).encode()
         if parts.path == f"/works/{DOI}":
@@ -47,8 +51,11 @@ def main():
         worker = threading.Thread(target=indexer.supervise, daemon=True)
         worker.start()
         threading.Thread(target=indexer.discovery.run, daemon=True).start()
-        with make_server("0.0.0.0", 8080, indexer, worker=worker) as server:
-            server.serve_forever()
+        models = {"data": [{"id": "embed-fixture"}, {"id": "chat-fixture"},
+                           *({"id": f"other-{index}"} for index in range(5))]}
+        with patch("rag.http_json", return_value=models):
+            with make_server("0.0.0.0", 8080, indexer, worker=worker) as server:
+                server.serve_forever()
 
 
 if __name__ == "__main__":

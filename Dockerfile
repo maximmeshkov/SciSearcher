@@ -14,6 +14,8 @@ COPY *.py config.example.yaml ./
 COPY sources ./sources
 COPY static ./static
 
+ARG SCISEARCHER_VERSION=dev
+ENV SCISEARCHER_VERSION=$SCISEARCHER_VERSION
 USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \

@@ -76,13 +76,41 @@ try {
   await until(() => conn.readyState === WebSocket.OPEN, "browser connection");
   await cdp("Page.navigate", {url});
   await until(() => page(() => document.querySelector("#welcome-create")?.getClientRects().length), "library editor entry");
+  await until(() => page(() => document.querySelector("#app-version")?.getClientRects().length), "application version");
+  assert.equal(await page(async () => {
+    const info = await (await fetch("/api/info")).json();
+    return document.querySelector("#app-version").textContent === info.version && Boolean(info.version);
+  }), true);
+  await click("#open-model-settings");
+  await until(() => page(() => !document.querySelector("#models-fields").disabled), "saved model profile");
+  await click(".discover-models");
+  await until(() => page(() => [...document.querySelectorAll(".server-model-select")].every(
+    (select) => !select.hidden && select.options.length === 8)), "both visible model selectors with seven models");
+  await page(() => {
+    for (const [role, picked] of [["embedding", "embed-fixture"], ["chat", "chat-fixture"]]) {
+      const select = document.querySelector('[data-model-role="' + role + '"]');
+      select.value = picked;
+      select.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    const global = document.querySelector("#embedding-model");
+    global.value = "missing-model";
+    global.dispatchEvent(new Event("input", {bubbles: true}));
+  });
+  assert.match(await page(() => document.querySelector("#model-routing-note").innerText), /missing-model.*нет включённого профиля/);
+  assert.deepEqual(await page(() => [...document.querySelectorAll(".model-profile input[name$='_model']")]
+    .map((input) => input.value)), ["embed-fixture", "chat-fixture"]);
+  await page(() => document.querySelector("#models-dialog").close());
   await click("#welcome-create");
   await until(() => page(() => document.querySelector("#library-dialog").open), "library settings");
-  assert.equal(await page(() => Boolean(document.querySelector("#editor-primary-sources [value=ieee]"))), true,
+  assert.equal(await page(() => Boolean(document.querySelector("#editor-auto-sources [value=ieee]"))), true,
     "IEEE must be directly selectable in the library editor");
   assert.equal(await page(() => document.querySelector("#editor-query").open), true, "Search phrases are visible immediately");
+  assert.equal(await page(() => Boolean(document.querySelector("#editor-auto-sources [value=openalex]") &&
+    document.querySelector("#editor-auto-sources [value=crossref]") &&
+    document.querySelector("#editor-browser-sources [value=researchgate]"))), true);
+  assert.match(await page(() => document.querySelector("#editor-browser-sources [value=sci_hub]").closest("label").textContent), /DOI/);
   assert.equal(await page(() => document.querySelector("#editor-source-settings").open), false, "Source setup is optional");
-  assert.equal(await page(() => document.querySelector("#editor-primary-sources [value=ieee]").checked), true, "Automatic sources are preselected");
+  assert.equal(await page(() => document.querySelector("#editor-auto-sources [value=ieee]").checked), true, "Automatic sources are preselected");
   await page(() => {
     const form = document.querySelector("#library-form");
     form.elements.name.value = "Load-Pull";
@@ -113,7 +141,34 @@ try {
   await until(() => page(() => !document.querySelector("#library-dialog").open), "saving more than 12 phrases");
   await until(() => page(() => document.querySelector("#stat-full-text").textContent.trim() === "1"), "automatic PDF recovery and text extraction", 27000);
   assert.equal(await page(() => document.querySelector("#stat-articles").textContent.trim()), "1");
-  assert.match(await page(() => document.querySelector("#run-meta").textContent), /Следующий поиск/);
+  await until(() => page(() => document.querySelector("#run-text-status").innerText.includes("Scope test 0")),
+    "slow source and phrase visible while a cached PDF is already saved");
+  await click("#show-runs");
+  await until(() => page(() => document.querySelector("#runs").innerText.includes("Автоматически сохранено PDF за время поиска 1")),
+    "live journal includes the background download");
+  assert.match(await page(() => document.querySelector("#runs-file-summary").innerText), /с локальным файлом 1/);
+  await page(() => document.querySelector("#runs-dialog").close());
+  await until(() => page(() => document.querySelector("#run-meta").textContent.includes("Следующий поиск")), "search finishes");
+
+  for (const width of [1167, 1024, 390]) {
+    await cdp("Emulation.setDeviceMetricsOverride", {width, height: 800, deviceScaleFactor: 1, mobile: false});
+    const layout = await page(() => {
+      const title = document.querySelector("#library-name");
+      const titleRange = document.createRange();
+      titleRange.selectNodeContents(title);
+      const header = title.closest(".library-header").getBoundingClientRect();
+      return {
+        titleLines: titleRange.getClientRects().length,
+        fits: [...document.querySelectorAll(".library-header button:not([hidden])")]
+          .every((button) => button.getBoundingClientRect().right <= header.right),
+        scrollWidth: document.documentElement.scrollWidth,
+      };
+    });
+    assert.equal(layout.titleLines, 1, `Load-Pull must stay readable at ${width}px`);
+    assert.ok(layout.fits && layout.scrollWidth <= width, `All actions must fit at ${width}px`);
+  }
+  await cdp("Emulation.clearDeviceMetricsOverride");
+
   await until(() => page(() => Boolean(document.querySelector(".article-open"))), "collected article in the catalog");
   await page(() => {
     const scope = document.querySelector("#scope-filter");

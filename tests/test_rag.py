@@ -233,6 +233,46 @@ class RagTest(unittest.TestCase):
             release.set()
             self.assertEqual(job.result(4), query.result(4))
 
+    def test_per_model_limit_allows_embedding_while_one_chat_is_busy(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.settings["profiles"][0].update(concurrency=2, embedding_concurrency=2, chat_concurrency=1)
+        self.settings["chat_model"] = "missing-preference"
+        self.rag.save_settings(self.settings)
+        self.add(self.a, "doc", "source material")
+        self.assertTrue(self.rag.index_once())
+        chat_started, second_embed, second_chat, release = [threading.Event() for _ in range(4)]
+
+        def delayed(method, url, data=None, **kwargs):
+            if url.endswith("/embeddings") and data["input"] == ["RF second"]:
+                second_embed.set()
+            if url.endswith("/chat/completions"):
+                if chat_started.is_set():
+                    second_chat.set()
+                else:
+                    chat_started.set()
+                    self.assertTrue(release.wait(5))
+            return self.services(method, url, data, **kwargs)
+
+        with patch("rag.http_json", side_effect=delayed), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.rag.ask, self.a, "RF first")
+            try:
+                self.assertTrue(chat_started.wait(2))
+                second = pool.submit(self.rag.ask, self.a, "RF second")
+                self.assertTrue(second_embed.wait(2))
+                self.assertFalse(second_chat.wait(.25), "The per-model cap must hold while the first chat is running.")
+            finally:
+                release.set()
+            self.assertEqual(first.result(3)["model"], "chat")
+            self.assertEqual(second.result(3)["model"], "chat")
+            self.assertTrue(second_chat.is_set())
+
+        self.settings["embedding_model"] = "missing-embedding"
+        self.rag.save_settings(self.settings)
+        status = self.rag.status(self.a)
+        self.assertEqual(status["state"], "waiting")
+        self.assertIn("missing-embedding", status["last_error"])
+
     def test_external_qdrant_unset_switch_isolation_and_credentials(self):
         self.add(self.a, "doc", "Text")
         self.services.collections["user_managed"] = {}

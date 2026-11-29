@@ -180,10 +180,36 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual((article["content_kind"], article["local_pdf"]), ("full_text", True))
             run, = self.request(f"/api/libraries/{library}/runs")
             self.assertEqual(run["status"], "running")
+            self.assertEqual((run["found"], run["added"], run["downloaded"]), (1, 1, 1))
+            self.assertEqual((run["progress"]["keyword"], run["progress"]["page"]), ("load-pull", 1))
+            state, = self.request("/api/libraries")
+            self.assertEqual(state["last_progress"]["keyword"], "load-pull")
         finally:
             finish_search.set()
         self.wait_for_run(library)
         self.assertEqual(self.downloads, [COPY])
+
+    def test_mcp_starts_collection_without_browser_and_reports_pdf(self):
+        def rpc(method, **params):
+            return self.request("/mcp", "POST", dict(jsonrpc="2.0", id=7, method=method, params=params))
+
+        def tool(name, **arguments):
+            result = rpc("tools/call", name=name, arguments=arguments)["result"]
+            self.assertFalse(result.get("isError"), result)
+            return json.loads(result["content"][0]["text"])
+
+        library = self.add_library("RF", ["load-pull"], [{"kind": "openalex"}], enabled=False)
+        names = {item["name"] for item in rpc("tools/list")["result"]["tools"]}
+        self.assertTrue({"list_sources", "start_collection", "collection_status", "retry_open_pdfs", "ask_library"} <= names)
+        self.assertEqual(rpc("initialize", protocolVersion="2025-11-25")["result"]["serverInfo"]["version"],
+                         self.request("/api/info")["version"])
+        self.assertEqual(tool("start_collection", library_id=library)["status"], "queued")
+        self.assertEqual(self.wait_for_run(library)["downloaded"], 1)
+        result = tool("collection_status", library_id=library)
+        self.assertEqual((result["run"]["found"], result["run"]["downloaded"], result["library"]["pdf_count"]),
+                         (1, 1, 1))
+        self.assertEqual(tool("retry_open_pdfs", library_id=library), {"queued": 0})
+        self.assertEqual(rpc("tools/call", name="start_collection", arguments={"library_id": True})["error"]["code"], -32602)
 
     def test_finishing_search_does_not_reclaim_a_pdf_being_downloaded(self):
         received_page = threading.Event()

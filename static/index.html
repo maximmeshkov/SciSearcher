@@ -25,6 +25,7 @@
       </div>
       <nav id="libraries" aria-label="Библиотеки"></nav>
       <button id="open-model-settings" class="button model-settings-button" type="button">Модели и индексация</button>
+      <p id="app-version" class="brand-caption app-version" hidden></p>
     </aside>
 
     <main id="main" tabindex="-1">
@@ -72,7 +73,8 @@
           <div>
             <span id="run-status" class="badge"></span>
             <span id="run-meta" class="secondary"></span>
-            <p id="run-text-status" class="secondary" hidden></p>
+            <p id="run-text-status" class="secondary" aria-live="polite" hidden></p>
+            <p id="run-download-status" class="secondary" hidden></p>
           </div>
           <button id="show-runs" class="text-button" type="button">Журнал запусков</button>
         </div>
@@ -236,17 +238,13 @@
           <summary>Источники <span id="editor-source-summary" class="secondary"></span></summary>
           <fieldset class="settings-sources">
             <legend>Где искать автоматически</legend>
-            <div class="source-choices" id="editor-primary-sources"></div>
-            <details class="settings-disclosure" id="editor-other">
-              <summary>Другие автоматические источники</summary>
-              <div class="source-choices" id="editor-other-sources"></div>
-            </details>
+            <div class="source-choices" id="editor-auto-sources"></div>
           </fieldset>
-          <details class="settings-disclosure" id="editor-browser">
-            <summary>Дополнительные ссылки на сайты</summary>
+          <fieldset class="settings-sources">
+            <legend>Что открывать в браузере</legend>
             <div class="source-choices" id="editor-browser-sources"></div>
-            <p class="secondary">Ссылки для просмотра на сайте и ручного добавления статей.</p>
-          </details>
+            <p class="secondary">Эти галочки добавляют ссылки. Sci-Hub открывает DOI из карточки статьи. Автосбор использует источники из списка выше.</p>
+          </fieldset>
           <details class="settings-disclosure" id="editor-parameters">
             <summary>Отдельные параметры (ISSN, RSS, адрес сайта)</summary>
             <div id="editor-sources"></div>
@@ -345,11 +343,13 @@
         <section class="settings-section">
           <h3>Модели по умолчанию</h3>
           <div class="form-grid">
-            <label>Эмбеддинги для индекса <input id="embedding-model" type="text" list="embedding-choices" autocomplete="off"></label>
-            <label>Модель ответа <input id="chat-model" type="text" list="chat-choices" autocomplete="off"></label>
+            <label>Эмбеддинги для индекса <input id="embedding-model" type="text" autocomplete="off">
+              <select id="embedding-choices" aria-label="Выбрать модель для индекса из профилей" hidden></select></label>
+            <label>Предпочтительная модель ответа <input id="chat-model" type="text" autocomplete="off">
+              <select id="chat-choices" aria-label="Выбрать модель ответа из профилей" hidden></select></label>
           </div>
-          <datalist id="embedding-choices"></datalist><datalist id="chat-choices"></datalist>
-          <p class="secondary">Смена модели эмбеддингов потребует индексации полных текстов для новой модели.</p>
+          <p class="secondary">Для индекса нужен профиль с точно такой же моделью. Смена модели создаёт новый индекс. Для ответа при недоступности предпочтительной модели используется другой рабочий профиль.</p>
+          <p id="model-routing-note" class="secondary" role="status" hidden></p>
         </section>
         <section class="settings-section">
           <h3>Серверы моделей</h3>
@@ -374,14 +374,20 @@
       <div class="form-grid">
         <label>Название <input name="name" required placeholder="Рабочая станция"></label>
         <label>Адрес API <input name="base_url" type="url" required placeholder="http://gpu.lan:8000/v1" spellcheck="false"></label>
-        <label>Модель эмбеддингов <input name="embedding_model" placeholder="Имя модели на сервере" spellcheck="false"></label>
-        <label>Модель ответа <input name="chat_model" placeholder="Имя модели на сервере" spellcheck="false"></label>
+        <label>Модель эмбеддингов <input name="embedding_model" placeholder="Имя модели на сервере" spellcheck="false">
+          <select class="server-model-select" data-model-role="embedding" aria-label="Выбрать модель эмбеддингов на сервере" hidden></select></label>
+        <label>Модель ответа <input name="chat_model" placeholder="Имя модели на сервере" spellcheck="false">
+          <select class="server-model-select" data-model-role="chat" aria-label="Выбрать модель ответа на сервере" hidden></select></label>
       </div>
-      <p class="secondary">Укажи только те модели, которые обслуживает этот сервер.</p>
+      <div class="profile-discovery"><button class="button discover-models" type="button">Получить список моделей</button>
+        <span class="secondary discovered-models" role="status"></span></div>
       <div class="form-grid profile-order">
         <label>Приоритет (0 — первый) <input type="number" name="priority" min="0" max="9999" step="1" required></label>
-        <label>Одновременно запросов <input type="number" name="concurrency" min="1" max="16" step="1" required></label>
+        <label>Одновременно на весь сервер <input type="number" name="concurrency" min="1" max="16" step="1" required></label>
+        <label>На модель эмбеддингов <input type="number" name="embedding_concurrency" min="1" max="16" step="1"></label>
+        <label>На модель ответа <input type="number" name="chat_concurrency" min="1" max="16" step="1"></label>
       </div>
+      <p class="secondary">Пустое поле модели использует общий лимит. Для каждого запроса действуют оба лимита. Выставь их по возможностям сервера: стандартный список моделей не сообщает лимиты.</p>
       <details class="model-schedule">
         <summary>Параметры генерации ответа</summary>
         <div class="form-grid generation-fields">
@@ -404,8 +410,6 @@
         </div>
         <p class="secondary">Оставь время пустым для работы круглые сутки. Интервал может переходить через полночь.</p>
       </details>
-      <div class="profile-discovery"><button class="button discover-models" type="button">Получить список моделей</button>
-        <span class="secondary discovered-models" role="status"></span></div>
     </fieldset>
   </template>
 
@@ -414,6 +418,7 @@
       <h2 id="runs-heading">Журнал запусков</h2>
       <button type="button" class="button button-icon" data-close="runs-dialog" aria-label="Закрыть">×</button>
     </header>
+    <p id="runs-file-summary" class="secondary"></p>
     <div id="runs" class="runs"></div>
   </dialog>
 </body>
