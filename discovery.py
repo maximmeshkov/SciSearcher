@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 
+from catalog import now
 from sources import resolved_pdf
 
 
@@ -17,11 +18,6 @@ class Discovery:
         self.catalog = indexer.catalog
         self.wake = threading.Event()
         with self.catalog.connection(write=True) as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS discovery (
-                article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
-                status TEXT NOT NULL, next_try INTEGER NOT NULL DEFAULT 0,
-                requested_by INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
-                detail TEXT NOT NULL DEFAULT '')""")
             db.execute("UPDATE discovery SET status='queued' WHERE status='checking'")
 
     def queue(self, library_id, article_id=None, *, if_missing=False):
@@ -41,9 +37,12 @@ class Discovery:
     def queue_unchecked(self, library_id):
         """Allow an on-demand run to check open copies even with its schedule disabled."""
         with self.catalog.connection(write=True) as db:
-            db.execute(f"""INSERT OR IGNORE INTO discovery(article_id,status,requested_by)
+            db.execute(f"""INSERT INTO discovery(article_id,status,requested_by)
                 SELECT a.id,'queued',m.library_id FROM visible_memberships m JOIN articles a ON a.id=m.article_id
-                WHERE m.library_id=? AND {MISSING} AND a.download_status IN ('unavailable','failed')""",
+                WHERE m.library_id=? AND {MISSING} AND a.download_status IN ('pending','unavailable','failed')
+                ON CONFLICT(article_id) DO UPDATE SET requested_by=excluded.requested_by
+                WHERE discovery.status<>'checking' AND EXISTS (
+                    SELECT 1 FROM articles WHERE id=excluded.article_id AND download_status='pending')""",
                 (library_id,))
         self.wake.set()
 
@@ -67,14 +66,24 @@ class Discovery:
 
     def _claim(self):
         with self.catalog.connection(write=True) as db:
-            item = db.execute(f"""SELECT a.id,a.doi,a.pdf_url,a.license,COALESCE(d.attempts,0) AS attempts
+            # A running search gets the first batch of direct links. A link already claimed here
+            # is excluded from that batch by Catalog.pending, including across library memberships.
+            item = db.execute(f"""SELECT a.id,a.doi,a.pdf_url,a.license,a.download_status,
+                    COALESCE(d.attempts,0) AS attempts
                 FROM articles a LEFT JOIN discovery d ON d.article_id=a.id
-                WHERE {MISSING} AND COALESCE(d.next_try,0)<=? AND COALESCE(d.status,'') <> 'checking'
+                WHERE {MISSING} AND COALESCE(d.status,'') <> 'checking'
+                AND CASE WHEN a.download_status='pending' THEN a.retry_at<=?
+                         ELSE COALESCE(d.next_try,0)<=? END
+                AND NOT (a.pdf_url<>'' AND a.download_status IN ('pending','failed') AND EXISTS (
+                    SELECT 1 FROM visible_memberships m JOIN runs r ON r.library_id=m.library_id
+                    JOIN libraries l ON l.id=m.library_id WHERE m.article_id=a.id
+                    AND r.status='running' AND json_extract(l.config,'$.download_open_access')))
                 AND EXISTS (SELECT 1 FROM visible_memberships m JOIN libraries l ON l.id=m.library_id
                     WHERE m.article_id=a.id AND (d.requested_by=m.library_id OR
                     (l.enabled AND json_extract(l.config,'$.download_open_access') AND
-                     a.download_status IN ('unavailable','failed'))))
-                ORDER BY (d.requested_by IS NULL), COALESCE(d.next_try,0), a.id LIMIT 1""", (int(time.time()),)).fetchone()
+                     a.download_status IN ('pending','unavailable','failed'))))
+                ORDER BY (d.requested_by IS NULL), (a.download_status<>'pending'),
+                    COALESCE(d.next_try,0), a.id LIMIT 1""", (now(), int(time.time()))).fetchone()
             if item:
                 db.execute("""INSERT INTO discovery(article_id,status) VALUES (?,'checking')
                     ON CONFLICT(article_id) DO UPDATE SET status='checking'""", (item["id"],))
@@ -82,9 +91,16 @@ class Discovery:
 
     def _lookup(self, item):
         errors = []
-        fallback = (item["pdf_url"], item["license"], item["pdf_url"]) if item["pdf_url"] else None
-        found = resolved_pdf(item["doi"], lambda kind: self.catalog.source_ids(item["id"], kind),
-                             self.indexer.download, self.indexer.read_pdf, errors, fallback=fallback)
+        if item["download_status"] == "pending":
+            try:
+                found = self.indexer.fetch_pdf(item)
+            except ValueError as error:
+                self.catalog.download_failed(item["id"], str(error)[:300])
+                return "failed", str(error)[:500]
+        else:
+            fallback = (item["pdf_url"], item["license"], item["pdf_url"]) if item["pdf_url"] else None
+            found = resolved_pdf(item["doi"], lambda kind: self.catalog.source_ids(item["id"], kind),
+                                 self.indexer.download, self.indexer.read_pdf, errors, fallback=fallback)
         if found and self.indexer.store_pdf(item["id"], found[0], provenance=found[1]):
             return "found", ""
         return ("failed", " · ".join(errors)[:500]) if errors else ("no_copy", "")

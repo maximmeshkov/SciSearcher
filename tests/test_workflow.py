@@ -132,6 +132,33 @@ class WorkflowTest(unittest.TestCase):
             time.sleep(0.04)
         self.fail("Фоновый запуск не завершился")
 
+    def test_remaining_direct_pdfs_download_without_another_search(self):
+        count = 41
+        requested = []
+
+        def search(*_):
+            return [{"title": f"Load-pull RF experiment {i}", "doi": f"10.1234/experiment.{i}",
+                     "pdf_url": f"https://papers.example.net/{i}.pdf", "license": "cc-by"}
+                    for i in range(count)]
+
+        def download(url, _limit, *, accept):
+            self.assertEqual(accept, "application/pdf")
+            requested.append(url)
+            return self.pdf
+
+        self.indexer.search = search
+        self.indexer.download = download
+        library = self.add_library("RF", ["load-pull", "RF"], [{"kind": "openalex"}])
+        run = self.wait_for_run(library)
+        self.assertEqual((run["found"], run["downloaded"]), (count, 40))
+        self.assertTrue(self.indexer.discovery.run_once())
+        self.assertFalse(self.indexer.discovery.run_once())
+        articles = self.request(f"/api/libraries/{library}/articles")["items"]
+        self.assertEqual((len(articles), len(set(requested)), len(requested)), (count, count, count))
+        self.assertTrue(all(article["content_kind"] == "full_text" and article["local_pdf"]
+                            for article in articles))
+        self.assertEqual(len(self.request(f"/api/libraries/{library}/runs")), 1)
+
     def test_library_accepts_a_long_topic_and_exclusion_list(self):
         keywords = [f"RF measurement {n}" for n in range(100)]
         exclusions = [f"unrelated topic {n}" for n in range(100)]

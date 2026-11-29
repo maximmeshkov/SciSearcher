@@ -134,6 +134,14 @@ CREATE TABLE IF NOT EXISTS mineru_tasks (
     task_id TEXT NOT NULL, created_at INTEGER NOT NULL,
     PRIMARY KEY(article_id,digest,server,tier)
 );
+CREATE TABLE IF NOT EXISTS discovery (
+    article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    next_try INTEGER NOT NULL DEFAULT 0,
+    requested_by INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS article_references (
     article_id INTEGER PRIMARY KEY REFERENCES articles(id),
     text TEXT NOT NULL
@@ -509,6 +517,7 @@ class Catalog:
                 WHERE m.library_id = ? AND a.download_status IN ('pending', 'failed')
                 AND a.pdf_url <> '' AND a.body = '' AND a.retry_at <= ?
                 AND NOT EXISTS(SELECT 1 FROM attachments f WHERE f.article_id=a.id AND {LOCAL_FILE})
+                AND NOT EXISTS(SELECT 1 FROM discovery d WHERE d.article_id=a.id AND d.status='checking')
                 ORDER BY a.retry_at, a.id LIMIT ?""", (library_id, now(), limit)))
 
     def download_failed(self, article_id, reason):

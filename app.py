@@ -384,10 +384,8 @@ class Indexer:
                     downloaded += int(stored)
                     if stored and not self.parser and (problem := self.catalog.article(doc["id"])["download_error"]):
                         errors.append(f"Статья {doc['id']} — {problem}")
-                if found and not cfg["enabled"]:
+                if not cfg["enabled"]:
                     self.discovery.queue_unchecked(cfg["id"])
-                else:
-                    self.discovery.wake.set()
             status = ("partial" if errors else "ok") if successful_queries or not sources else "error"
         except Exception as error:
             logging.exception("Сбой обработки библиотеки %s", run["library_id"])
@@ -396,6 +394,7 @@ class Indexer:
             if len(errors) > 30:
                 errors = errors[:30] + [f"Других сообщений: {len(errors) - 30}."]
             self.catalog.finish(run, status, len(found), added, downloaded, errors)
+            self.discovery.wake.set()
         return True
 
 
