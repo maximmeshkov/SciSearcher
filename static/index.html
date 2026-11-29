@@ -42,9 +42,14 @@
             <h1 id="library-name"></h1>
             <p id="library-summary" class="secondary"></p>
             <div id="keywords" class="tag-list" aria-label="Ключевые слова"></div>
+            <details id="web-search" hidden>
+              <summary>Поиск на сайтах</summary>
+              <div id="web-search-links"></div>
+            </details>
           </div>
           <div class="action-row">
             <button id="edit-library" class="button" type="button">Настройки</button>
+            <button id="add-publication" class="button" type="button">Добавить по ссылке</button>
             <button id="add-files" class="button" type="button">Добавить файлы</button>
             <button id="add-folder" class="button" type="button">Добавить папку</button>
             <button id="run-library" class="button primary" type="button">Искать сейчас</button>
@@ -150,6 +155,20 @@
     </main>
   </div>
 
+  <dialog id="publication-dialog" aria-labelledby="publication-heading">
+    <header class="dialog-heading">
+      <h2 id="publication-heading">Добавить публикацию</h2>
+      <button type="button" class="button button-icon" data-close="publication-dialog" aria-label="Закрыть">×</button>
+    </header>
+    <form id="publication-form" class="settings-body">
+      <label>DOI или ссылка ResearchGate
+        <input id="publication-url" type="text" maxlength="2000" required autocomplete="off">
+      </label>
+      <p id="publication-result" role="status" hidden></p>
+      <button id="publication-submit" class="button primary" type="submit">Найти статью</button>
+    </form>
+  </dialog>
+
   <dialog id="library-dialog" aria-labelledby="editor-heading">
     <header class="dialog-heading">
       <h2 id="editor-heading">Библиотека</h2>
@@ -227,7 +246,8 @@
     <p id="preview-meta" class="secondary"></p>
     <p id="preview-folder" class="article-folder" hidden></p>
     <div class="action-row preview-actions">
-      <a id="preview-link" class="button" target="_blank" rel="noopener noreferrer" hidden>У издателя ↗</a>
+      <span id="doi-web-links" class="action-row" hidden></span>
+      <a id="preview-link" class="button" target="_blank" rel="noopener noreferrer" hidden>Страница публикации ↗</a>
       <a id="preview-pdf" class="button" target="_blank" rel="noopener" hidden>Локальный файл ↗</a>
       <span id="preview-kind" class="badge"></span>
     </div>

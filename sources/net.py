@@ -38,7 +38,7 @@ def _open_public(host: str, port: int):
     raise OSError(f"Не удалось подключиться к {host}") from last_error
 
 
-def get_bytes(url: str, limit: int, *, accept: str = "*/*") -> bytes:
+def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -> bytes:
     """Read a public HTTP(S) response with bounded size and redirect checks."""
     if limit < 1:
         raise ValueError("Ограничение размера должно быть положительным")
@@ -54,6 +54,11 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*") -> bytes:
             raise ValueError("Для загрузки нужен публичный HTTP(S) URL без учётных данных")
         host = parts.hostname.encode("idna").decode("ascii")
         secure = parts.scheme == "https"
+        if api_key:
+            if not secure:
+                raise ValueError("Ключ API можно передавать только по HTTPS.")
+            if not api_key.isascii() or any(ord(c) < 33 or ord(c) == 127 for c in api_key):
+                raise ValueError("Недопустимые символы в ключе API.")
         port = 443 if secure else 80
         if parts.port not in (None, port):
             raise ValueError("Разрешены стандартные порты HTTP и HTTPS")
@@ -67,10 +72,13 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*") -> bytes:
             if parts.query:
                 target += "?" + parts.query
             target = quote(target, safe="/%:+?=&!$'()*,;@[]~")
-            connection.request("GET", target, headers={
+            headers = {
                 "Accept": accept, "Accept-Encoding": "identity",
-                "User-Agent": "LiteratureIndexer/1.0", "Connection": "close",
-            })
+                "User-Agent": "SciSearcher/1.0 (+https://github.com/maximmeshkov/SciSearcher)", "Connection": "close",
+            }
+            if api_key:
+                headers["x-api-key"] = api_key
+            connection.request("GET", target, headers=headers)
             with connection.getresponse() as response:
                 if response.status in _REDIRECTS:
                     location = response.getheader("Location")
@@ -79,6 +87,9 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*") -> bytes:
                     next_url = urljoin(url, location)
                     if secure and urlsplit(next_url).scheme != "https":
                         raise ValueError(f"{host}: перенаправление с HTTPS на HTTP")
+                    next_parts = urlsplit(next_url)
+                    if (next_parts.scheme, next_parts.hostname, next_parts.port or 443) != (parts.scheme, parts.hostname, port):
+                        api_key = ""
                     url = next_url
                     continue
                 if response.status != 200:

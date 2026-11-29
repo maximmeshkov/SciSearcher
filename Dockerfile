@@ -10,7 +10,7 @@ RUN apt-get update \
     && pip install --no-cache-dir -r requirements.txt \
     && mkdir /data \
     && chown 10001:10001 /data
-COPY *.py ./
+COPY *.py config.example.yaml ./
 COPY sources ./sources
 COPY static ./static
 

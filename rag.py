@@ -8,6 +8,8 @@ import re
 import threading
 import time
 import uuid
+from copy import deepcopy
+from functools import cached_property
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 from urllib.error import HTTPError, URLError
@@ -16,6 +18,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from documents import PDF_RENDERER, chunks
+from model_config import read_model_profiles
 
 
 class RagUnavailable(RuntimeError):
@@ -205,10 +208,18 @@ class Rag:
         with catalog.connection() as db:
             db.executescript(SCHEMA)
 
+    @cached_property
+    def _initial_settings(self):
+        base = defaults()
+        configured = read_model_profiles(self.catalog.path.parent, base)
+        if configured is None:
+            return base
+        return clean_settings(dict(configured, qdrant_url=self._default_qdrant))
+
     def settings(self):
         with self.catalog.connection() as db:
             row = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone()
-        settings = json.loads(row[0]) if row else defaults()
+        settings = json.loads(row[0]) if row else deepcopy(self._initial_settings)
         return {"qdrant_url": self._default_qdrant, **settings}
 
     def save_settings(self, data):

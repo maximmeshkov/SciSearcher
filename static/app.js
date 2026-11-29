@@ -220,6 +220,40 @@ function runClass(status) {
   return "badge";
 }
 
+function websiteLinks(library, lookup, value) {
+  const links = [];
+  for (const source of library?.browser_sources || []) {
+    const type = state.sourceTypes.find((type) => type.kind === source.kind);
+    if (!type || type.lookup !== lookup || !value) continue;
+    const template = source.url || type.template;
+    const href = safeUrl(template.replace("{query}", encodeURIComponent(value)));
+    if (!href) continue;
+    const link = make("a", "", type.label + " ↗");
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    links.push(link);
+  }
+  return links;
+}
+
+function renderWebsiteSearch(library) {
+  const list = byId("web-search-links");
+  const signature = JSON.stringify([library.keywords, library.browser_sources, state.sourceTypes.length]);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.replaceChildren();
+  for (const keyword of library.keywords) {
+    const links = websiteLinks(library, "keyword", keyword);
+    if (links.length) {
+      const row = make("div", "article-links");
+      row.append(make("strong", "", keyword), ...links);
+      list.append(row);
+    }
+  }
+  byId("web-search").hidden = !list.childElementCount;
+}
+
 function renderLibrary() {
   const library = selected();
   byId("welcome").hidden = Boolean(library);
@@ -235,7 +269,8 @@ function renderLibrary() {
   const sources = [...new Set(library.sources.map((source) => sourceLabel(source.kind)))];
   const frequency = library.enabled ? "каждые " + library.interval_hours + " ч" : "ручной запуск";
   byId("library-summary").textContent = sources.length ? sources.join(", ") + " · " + frequency
-    : "Без поиска · файлы добавляются вручную";
+    : library.browser_sources?.length ? "Ручной поиск на сайтах · импорт по ссылке или из файла"
+    : "Пополнение по ссылке или из файла";
   byId("run-library").hidden = !sources.length;
   document.querySelector(".run-strip").hidden = !sources.length;
   byId("keywords").replaceChildren(...library.keywords.map((word) => make("span", "tag", word)));
@@ -246,6 +281,7 @@ function renderLibrary() {
   ]) {
     byId(id).textContent = Number.isInteger(count) ? numberFormat.format(count) : "—";
   }
+  renderWebsiteSearch(library);
   updateScopeControls(library);
   const status = library.last_status;
   const runStatus = byId("run-status");
@@ -446,7 +482,7 @@ function newSource(source) {
   const kindField = make("label", "", "Тип источника");
   const select = make("select");
   for (const type of state.sourceTypes) {
-    const option = make("option", "", type.label);
+    const option = make("option", "", type.label + (type.mode === "browser" ? " · вручную" : ""));
     option.value = type.kind;
     select.append(option);
   }
@@ -523,7 +559,8 @@ async function showEditor(library) {
   byId("editor-sources").replaceChildren();
   const defaults = state.sourceTypes.filter((type) =>
     type.mode === "search" && type.fields.every((field) => !field.required)).slice(0, 2);
-  for (const source of library?.sources || (defaults.length ? defaults : [state.sourceTypes[0]])) newSource(source);
+  const configured = library ? [...library.sources, ...(library.browser_sources || [])] : defaults;
+  for (const source of configured) newSource(source);
   show(byId("editor-error"), "");
   modal("library-dialog");
   fields.name.focus();
@@ -550,7 +587,8 @@ async function saveLibrary(event) {
     exclude: lines(fields.exclude),
     match: fields.match.value,
     // Without phrases there is nothing to search: the library is filled by hand and keeps no sources.
-    sources: keywords.length ? sources : [],
+    sources: keywords.length ? sources : sources.filter((source) =>
+      state.sourceTypes.find((type) => type.kind === source.kind)?.lookup === "doi"),
     lookback_days: fields.all_history.checked ? 0 : Number(fields.lookback_days.value),
     interval_hours: Number(fields.interval_hours.value),
     enabled: fields.enabled.checked,
@@ -650,7 +688,11 @@ async function loadRuns() {
 
 function setPreviewFiles(article) {
   const link = byId("preview-link");
+  const web = byId("doi-web-links");
+  web.replaceChildren(...websiteLinks(selected(), "doi", article.doi));
+  web.hidden = !web.childElementCount;
   const href = safeUrl(article.url);
+  link.textContent = "Страница публикации ↗";
   link.hidden = !href;
   if (href) link.href = href;
   else link.removeAttribute("href");
@@ -798,6 +840,54 @@ libraryForm.elements.all_history.addEventListener("change", (event) => {
   libraryForm.elements.lookback_days.disabled = event.target.checked;
 });
 byId("run-library").addEventListener("click", runNow);
+let publicationPreview = null;
+function resetPublicationPreview() {
+  publicationPreview = null;
+  show(byId("publication-result"), "");
+  byId("publication-submit").textContent = "Найти статью";
+}
+byId("add-publication").addEventListener("click", () => {
+  byId("publication-form").reset();
+  resetPublicationPreview();
+  modal("publication-dialog");
+  byId("publication-url").focus();
+});
+byId("publication-url").addEventListener("input", resetPublicationPreview);
+byId("publication-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const library = state.id;
+  const input = byId("publication-url");
+  const url = input.value.trim();
+  const button = byId("publication-submit");
+  const request = { url };
+  if (publicationPreview?.url === url && publicationPreview.library === library) {
+    request.confirm_doi = publicationPreview.doi;
+  }
+  input.readOnly = true;
+  button.disabled = true;
+  try {
+    const paper = await api(libraryPath(library) + "/publication", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    });
+    if (library !== state.id || !byId("publication-dialog").open || input.value.trim() !== url) return;
+    if (request.confirm_doi) {
+      byId("publication-dialog").close();
+      showNotice((paper.added ? "Добавлена статья: " : "Уже в библиотеке: ") + paper.title);
+      await refreshLibraries();
+      await loadArticles();
+    } else {
+      publicationPreview = { url, library, doi: paper.doi };
+      show(byId("publication-result"), [paper.title, paper.published, "DOI " + paper.doi, "Метаданные " + sourceLabel(paper.source)].filter(Boolean).join(" · "));
+      button.textContent = "Добавить в библиотеку";
+    }
+  } catch (error) {
+    resetPublicationPreview();
+    show(byId("publication-result"), error.message, "form-error");
+  } finally {
+    input.readOnly = false;
+    button.disabled = false;
+  }
+});
 byId("add-files").addEventListener("click", () => byId("upload-files").click());
 byId("add-folder").addEventListener("click", () => byId("upload-folder").click());
 for (const id of ["upload-files", "upload-folder"]) {

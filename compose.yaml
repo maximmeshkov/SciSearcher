@@ -8,6 +8,7 @@ services:
     environment:
       INDEXER_PASSWORD: ${INDEXER_PASSWORD:-}
       OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
+      SEMANTIC_SCHOLAR_API_KEY: ${SEMANTIC_SCHOLAR_API_KEY:-}
       IEEE_API_KEY: ${IEEE_API_KEY:-}
       CROSSREF_MAILTO: ${CROSSREF_MAILTO:-}
       MINERU_URL: ${MINERU_URL:-}
@@ -21,6 +22,7 @@ services:
       RAG_BASE_URL: ${RAG_BASE_URL:-http://host.docker.internal:1234/v1}
       RAG_EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-}
       RAG_CHAT_MODEL: ${RAG_CHAT_MODEL:-}
+      RAG_CONFIG_FILE: ${RAG_CONFIG_FILE:-}
       RAG_API_KEY: ${RAG_API_KEY:-}
     volumes:
       - "${SCISEARCHER_DATA:-library-data}:/data"

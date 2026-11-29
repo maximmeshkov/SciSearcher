@@ -17,7 +17,9 @@ class SourceSpec(TypedDict):
     kind: str
     label: str
     description: str
-    mode: Literal["search", "feed"]
+    mode: Literal["search", "feed", "browser"]
+    lookup: NotRequired[Literal["keyword", "doi"]]
+    template: NotRequired[str]
     fields: list[Field]
     export_abstract: NotRequired[bool]
 
@@ -38,4 +40,4 @@ class Candidate(TypedDict, total=False):
 
 
 class Getter(Protocol):
-    def __call__(self, url: str, limit: int, *, accept: str = "*/*") -> bytes: ...
+    def __call__(self, url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -> bytes: ...

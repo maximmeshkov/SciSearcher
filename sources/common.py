@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 import json
 import re
+import threading
+import time
 from datetime import date, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -118,8 +120,28 @@ def record(kind: str, *, title, abstract="", doi="", url="", pdf_url="", publish
     return result
 
 
+class RequestInterval:
+    """Serialize one provider's requests and leave the required interval between starts."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self._lock = threading.Lock()
+        self._last_start = 0.0
+
+    def __call__(self, request, *args, **kwargs):
+        with self._lock:
+            delay = self._last_start + self.seconds - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            self._last_start = time.monotonic()
+            return request(*args, **kwargs)
+
+
 def fetch_json(get: Getter, endpoint: str, params: dict) -> dict:
-    payload = json.loads(get(endpoint + "?" + urlencode(params), METADATA_LIMIT, accept="application/json"))
+    if params:
+        separator = "&" if "?" in endpoint else "?"
+        endpoint += separator + urlencode(params)
+    payload = json.loads(get(endpoint, METADATA_LIMIT, accept="application/json"))
     if not isinstance(payload, dict):
         raise ValueError("Источник вернул неожиданный JSON")
     return payload

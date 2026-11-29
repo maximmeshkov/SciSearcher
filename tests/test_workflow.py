@@ -134,7 +134,9 @@ class WorkflowTest(unittest.TestCase):
 
     def test_multisource_routes_and_exports_load_pull(self):
         self.assertEqual({item["kind"] for item in self.request("/api/sources")},
-                         {"openalex", "crossref", "rss", "ieee"})
+                         {"openalex", "crossref", "rss", "ieee", "arxiv", "pubmed", "semantic_scholar",
+                          "cyberleninka", "microwave", "rf_circuit", "circuit_analysis", "ieeexplore",
+                          "google_scholar", "researchgate", "libgen", "sci_hub"})
         self.assertIn(b"SciSearcher", self.request("/"))
         source_config = [{"kind": "openalex"}, {"kind": "crossref"},
                          {"kind": "rss", "url": "https://journal.example.net/feed.xml"}]

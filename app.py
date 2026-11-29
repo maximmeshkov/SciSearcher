@@ -22,7 +22,8 @@ from documents import chunks, djvu_to_pdf, extract, from_mineru, has_signature, 
 from discovery import Discovery
 from mineru import MinerU
 from rag import Rag, RagUnavailable
-from sources import allows_abstract_export, fetch_pages, get_bytes, pdf_error, resolved_pdf, source_specs
+from sources import allows_abstract_export, fetch_pages, get_bytes, lookup_publication, pdf_error, resolved_pdf, source_specs
+from sources.browser import valid_template
 
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -79,11 +80,13 @@ def library_config(data):
         raise ValueError("Укажите название и правило совпадения.")
     # No sources: the library is filled by hand. A source searches by the phrases, so it needs one.
     supplied_sources = data.get("sources", [])
-    if not isinstance(supplied_sources, list) or len(supplied_sources) > 20:
+    supplied_browser = data.get("browser_sources", [])
+    if not isinstance(supplied_sources, list) or not isinstance(supplied_browser, list):
+        raise ValueError("Нужен список источников.")
+    supplied_sources = supplied_sources + supplied_browser
+    if len(supplied_sources) > 20:
         raise ValueError("Добавьте не больше 20 источников.")
-    if supplied_sources and not keywords:
-        raise ValueError("Для поиска по источникам нужна хотя бы одна ключевая фраза.")
-    sources = []
+    sources, browser_sources = [], []
     specs = {spec["kind"]: spec for spec in source_specs()}
     for item in supplied_sources:
         if not isinstance(item, dict) or not isinstance(item.get("kind"), str) or item["kind"] not in specs:
@@ -101,10 +104,16 @@ def library_config(data):
                 if field.get("pattern") and not re.fullmatch(field["pattern"], value):
                     raise ValueError(f"Проверьте формат поля «{field['label']}».")
                 source[field_name] = value
-        if source not in sources:
-            sources.append(source)
+        spec = specs[kind]
+        if not keywords and spec.get("lookup") != "doi":
+            raise ValueError("Для поиска по источникам нужна хотя бы одна ключевая фраза.")
+        if spec["mode"] == "browser" and not valid_template(source.get("url") or spec["template"]):
+            raise ValueError("Укажите адрес сайта с {query} в пути или параметре запроса.")
+        group = browser_sources if spec["mode"] == "browser" else sources
+        if source not in group:
+            group.append(source)
     config = {"name": name, "keywords": keywords, "match": match, "exclude": phrases(data, "exclude"),
-              "sources": sources}
+              "sources": sources, "browser_sources": browser_sources}
     for key, default, minimum, maximum in (("interval_hours", 24, 1, 720), ("lookback_days", 30, 0, 3650)):
         value = data.get(key, default)
         if type(value) is not int or not minimum <= value <= maximum:
@@ -680,7 +689,7 @@ class Api(BaseHTTPRequestHandler):
                 raise HttpError(404, "Файл не найден.")
             self.send_file(picture, PICTURE_TYPES[match[2]])
             return
-        match = re.fullmatch(r"/api/libraries/([1-9]\d{0,9})(?:/(run|runs|articles|files|export\.md|export\.jsonl))?",
+        match = re.fullmatch(r"/api/libraries/([1-9]\d{0,9})(?:/(run|runs|articles|files|publication|export\.md|export\.jsonl))?",
                              path)
         if match:
             library_id = int(match[1])
@@ -691,6 +700,28 @@ class Api(BaseHTTPRequestHandler):
                 result = catalog.save_library(library_config(self.request_json()), library_id)
                 self.server.indexer.wake.set()
                 self.send_json(result)
+                return
+            if method == "POST" and match[2] == "publication":
+                data = self.request_json()
+                if not isinstance(data, dict):
+                    raise ValueError("Нужна ссылка на статью или DOI.")
+                value = text_field(data, "url", 2000)
+                if not value:
+                    raise ValueError("Введите DOI или ссылку на статью.")
+                paper = lookup_publication(value, indexer.download)
+                preview = {k: paper[k] for k in ("doi", "title", "published", "authors", "source", "url")}
+                if "confirm_doi" not in data:
+                    self.send_json(preview)
+                    return
+                if data["confirm_doi"] != paper["doi"]:
+                    raise HttpError(409, "Результат изменился. Проверьте статью ещё раз.")
+                record = standardized(paper, {"kind": paper["source"], "url": paper["url"]})
+                article_id, added = catalog.add_article(library_id, record)
+                if article_id is None:
+                    raise HttpError(409, "Статья находится в чёрном списке.")
+                if added and rows[0]["download_open_access"]:
+                    indexer.discovery.queue(library_id, article_id, if_missing=True)
+                self.send_json({**preview, "article_id": article_id, "added": bool(added)}, 201 if added else 200)
                 return
             if method == "POST" and match[2] == "run":
                 status = catalog.queue(library_id)

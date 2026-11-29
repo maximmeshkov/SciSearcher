@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+import re
+import unicodedata
 import threading
 import time
 from collections.abc import Iterator
 from datetime import date
 from urllib.parse import quote, urlsplit
 
-from .common import ISSN_FIELD, fetch_json, is_reusable_license, issn_filter, publication_date, record, web_url
+from .common import ISSN_FIELD, fetch_json, is_reusable_license, issn_filter, normalize_doi, publication_date, record, web_url
 from .net import get_bytes
 from .types import Candidate, Getter, SourceSpec
 
@@ -23,6 +25,7 @@ SPEC: SourceSpec = {
 }
 
 _ENDPOINT = "https://api.crossref.org/works"
+_JOURNAL = ("type:journal-article",)
 _REQUEST_LOCK = threading.Lock()
 _last_query_started = 0.0
 
@@ -75,17 +78,46 @@ def _crossref_pdf(item) -> tuple[str, str]:
     return next(_pdf_links(item), ("", ""))
 
 
+def _by_doi(doi, get):
+    params = {"mailto": email} if (email := os.getenv("CROSSREF_MAILTO")) else {}
+    item = fetch_json(get, f"{_ENDPOINT}/{quote(doi, safe='/')}", params).get("message") or {}
+    return item if normalize_doi(item.get("DOI")) == doi else None
+
+
 def resolve(doi, external_id, get):
-    if doi:
-        params = {"mailto": email} if (email := os.getenv("CROSSREF_MAILTO")) else {}
-        item = fetch_json(get, f"{_ENDPOINT}/{quote(doi, safe='/')}", params).get("message") or {}
-        if str(item.get("DOI") or "").lower() == doi:
-            for url, license_url in _pdf_links(item):
-                yield url, license_url, url
+    if doi and (item := _by_doi(doi, get)):
+        for url, license_url in _pdf_links(item):
+            yield url, license_url, url
 
 
-def _query_params(source: dict, keyword: str, since: date, limit: int) -> dict:
-    filters = ["until-pub-date:" + date.today().isoformat(), "type:journal-article"]
+def publication(value, get):
+    doi = normalize_doi(value)
+    if not doi:
+        return None
+    item = _by_doi(doi, get)
+    if not item:
+        raise ValueError("Crossref не подтвердил DOI этой публикации.")
+    return _records([item])[0]
+
+
+def exact_title(title, get):
+    """A URL slug is only a hint. Return one exact title for the user's confirmation."""
+    def words(value):
+        return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold())
+
+    params = {"query.title": title, "rows": 10}
+    if email := os.getenv("CROSSREF_MAILTO"):
+        params["mailto"] = email
+    expected = words(title)
+    matches = {row["doi"]: row for row in _records(_works_with_retry(get, params)["items"])
+               if row["doi"] and words(row["title"]) == expected}
+    if len(matches) != 1:
+        raise ValueError("По названию не удалось однозначно определить публикацию. Вставьте DOI со страницы статьи.")
+    return next(iter(matches.values()))
+
+
+def _query_params(source: dict, keyword: str, since: date, limit: int, work_filters: tuple[str, ...]) -> dict:
+    filters = ["until-pub-date:" + date.today().isoformat(), *work_filters]
     if since != date.min:
         filters.append("from-pub-date:" + since.isoformat())
     if issn := issn_filter(source):
@@ -127,16 +159,27 @@ def _message(get: Getter, params: dict) -> dict:
 
 
 def search(source: dict, keyword: str, since: date, limit: int, get: Getter) -> list[Candidate]:
-    return _records(_message(get, _query_params(source, keyword, since, limit))["items"])
+    return _records(_works_with_retry(get, _query_params(source, keyword, since, limit, _JOURNAL))["items"])
 
 
-def pages(source: dict, keyword: str, since: date, limit: int, get: Getter) -> Iterator[list[Candidate]]:
-    params = _query_params(source, keyword, since, limit)
+def _works_with_retry(get, params):
+    for attempt in range(3):
+        try:
+            return _message(get, params)
+        except ValueError as error:
+            if get is not get_bytes or str(error) != "api.crossref.org: HTTP 429" or attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
+
+
+def pages(source: dict, keyword: str, since: date, limit: int, get: Getter,
+          *, work_filters: tuple[str, ...] = _JOURNAL) -> Iterator[list[Candidate]]:
+    params = _query_params(source, keyword, since, limit, work_filters)
     params["cursor"] = "*"
     seen_cursors = {"*"}
     read = 0
     while True:
-        message = _message(get, params)
+        message = _works_with_retry(get, params)
         items = message["items"]
         read += len(items)
         yield _records(items)

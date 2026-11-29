@@ -1,5 +1,7 @@
 .git
 .env
 .env.*
+config.yaml
 __pycache__
 data
+sources/server_manager.py

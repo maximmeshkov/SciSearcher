@@ -24,12 +24,12 @@ class Discovery:
                 detail TEXT NOT NULL DEFAULT '')""")
             db.execute("UPDATE discovery SET status='queued' WHERE status='checking'")
 
-    def queue(self, library_id, article_id=None):
+    def queue(self, library_id, article_id=None, *, if_missing=False):
         with self.catalog.connection(write=True) as db:
             items = db.execute(f"""SELECT a.id FROM articles a JOIN visible_memberships m ON m.article_id=a.id
                 WHERE m.library_id=? AND {MISSING} AND (? IS NULL OR a.id=?)""",
                 (library_id, article_id, article_id)).fetchall()
-            if article_id and not items:
+            if article_id and not items and not if_missing:
                 raise ValueError("Запись уже содержит файл или недоступна в этой библиотеке.")
             db.executemany("""INSERT INTO discovery(article_id,status,requested_by,next_try) VALUES (?,'queued',?,?)
                 ON CONFLICT(article_id) DO UPDATE SET status='queued',requested_by=excluded.requested_by,

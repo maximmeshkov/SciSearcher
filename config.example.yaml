@@ -1,0 +1,21 @@
+version: "1.0"
+default_embedding_model: "your-embedding-model"
+default_response_model: "your-chat-model"
+
+servers:
+  - name: Workstation
+    address: "http://models.example.test:1234/v1"
+    priority: 10
+    concurrent_requests: 1
+    timezone: Europe/Moscow
+    active_hours: "22:00-07:00"
+    embedding_model: use_default
+    response_model: use_default
+
+  - name: Backup
+    address: "http://backup.example.test:8000/v1"
+    priority: 20
+    concurrent_requests: 2
+    active_hours: "00:00-23:59"
+    embedding_model: use_default
+    response_model: "another-chat-model"
