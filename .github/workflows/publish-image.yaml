@@ -36,6 +36,13 @@ jobs:
               python -B -m unittest discover -s tests
             '
 
+      - name: Download a fixture PDF with the packaged Chromium
+        run: |
+          # This run exposes only loopback. The test below uses no external pages.
+          docker run --rm --init --network none \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/verification-tests,readonly" \
+            --env PYTHONPATH=/app "$IMAGE" python /verification-tests/browser_download.py --no-sandbox
+
       - name: Test the library workflow in Chrome
         run: |
           fixture=scisearcher-browser-fixture
