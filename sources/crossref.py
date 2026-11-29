@@ -1,4 +1,4 @@
-"""Crossref REST API for journal articles."""
+"""Crossref REST API for journal articles and conference papers."""
 
 from __future__ import annotations
 
@@ -19,13 +19,14 @@ from .types import Candidate, Getter, SourceSpec
 SPEC: SourceSpec = {
     "kind": "crossref",
     "label": "Crossref",
-    "description": "Поиск журнальных статей по DOI-метаданным издателей.",
+    "description": "Поиск журнальных статей и материалов конференций по метаданным Crossref. ISSN ограничивает поиск журналом.",
     "mode": "search",
     "fields": [ISSN_FIELD],
 }
 
 _ENDPOINT = "https://api.crossref.org/works"
 _JOURNAL = ("type:journal-article",)
+_ARTICLES = (*_JOURNAL, "type:proceedings-article")
 _REQUEST_LOCK = threading.Lock()
 _last_query_started = 0.0
 
@@ -117,11 +118,15 @@ def exact_title(title, get):
     return next(iter(matches.values()))
 
 
-def _query_params(source: dict, keyword: str, since: date, limit: int, work_filters: tuple[str, ...]) -> dict:
+def _query_params(source: dict, keyword: str, since: date, limit: int,
+                  work_filters: tuple[str, ...] | None = None) -> dict:
+    issn = issn_filter(source)
+    if work_filters is None:
+        work_filters = _JOURNAL if issn else _ARTICLES
     filters = ["until-pub-date:" + date.today().isoformat(), *work_filters]
     if since != date.min:
         filters.append("from-pub-date:" + since.isoformat())
-    if issn := issn_filter(source):
+    if issn:
         filters.append("issn:" + issn)
     params = {
         "query.bibliographic": keyword, "filter": ",".join(filters),
@@ -160,7 +165,7 @@ def _message(get: Getter, params: dict) -> dict:
 
 
 def search(source: dict, keyword: str, since: date, limit: int, get: Getter) -> list[Candidate]:
-    return _records(_works_with_retry(get, _query_params(source, keyword, since, limit, _JOURNAL))["items"])
+    return _records(_works_with_retry(get, _query_params(source, keyword, since, limit))["items"])
 
 
 def _works_with_retry(get, params):
@@ -178,7 +183,7 @@ def _retry_429(get, request, *args):
 
 
 def pages(source: dict, keyword: str, since: date, limit: int, get: Getter,
-          *, work_filters: tuple[str, ...] = _JOURNAL) -> Iterator[list[Candidate]]:
+          *, work_filters: tuple[str, ...] | None = None) -> Iterator[list[Candidate]]:
     params = _query_params(source, keyword, since, limit, work_filters)
     params["cursor"] = "*"
     seen_cursors = {"*"}

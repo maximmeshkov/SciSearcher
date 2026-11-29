@@ -38,7 +38,21 @@ class CrossrefPagesTest(unittest.TestCase):
         self.assertEqual(calls[0], calls[1])
         self.assertIn("from-pub-date:2000-01-01", calls[0]["filter"][0])
         self.assertIn("issn:0018-9480", calls[0]["filter"][0])
+        self.assertNotIn("type:proceedings-article", calls[0]["filter"][0])
         self.assertEqual(calls[0]["query.bibliographic"], ["load-pull"])
+
+    def test_keyword_search_keeps_journal_and_conference_articles(self):
+        works = {"type:journal-article": item(1), "type:proceedings-article": item(2)}
+
+        def get(url, _limit, *, accept):
+            filters = parse_qs(urlsplit(url).query)["filter"][0].split(",")
+            items = [work for kind, work in works.items() if kind in filters]
+            return json.dumps({"message": {"items": items}}).encode()
+
+        expected = ["10.1234/load-pull.1", "10.1234/load-pull.2"]
+        self.assertEqual([r["doi"] for r in search({}, "load-pull", date.min, 10, get)], expected)
+        self.assertEqual([r["doi"] for batch in pages({}, "load-pull", date.min, 10, get)
+                          for r in batch], expected)
 
     def test_passes_no_start_date_for_all_years_and_accepts_exact_last_page(self):
         calls, get = self.getter({"items": [item(1), item(2)], "total-results": 2})
