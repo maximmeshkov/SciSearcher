@@ -24,20 +24,6 @@ services:
       RAG_API_KEY: ${RAG_API_KEY:-}
     volumes:
       - "${SCISEARCHER_DATA:-library-data}:/data"
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - |
-          import http.client
-          connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=3)
-          connection.request("GET", "/healthz")
-          raise SystemExit(connection.getresponse().status != 200)
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
 
 volumes:
   library-data:

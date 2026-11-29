@@ -1,0 +1,45 @@
+name: Publish SciSearcher image
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME}"
+          printf 'IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+          docker build --tag "$image" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" .
+
+      - name: Check that the container starts and requires login
+        run: |
+          docker run --detach --name scisearcher-smoke --publish 127.0.0.1::8080 \
+            --env INDEXER_PASSWORD=smoke-test "$IMAGE"
+          trap 'docker logs scisearcher-smoke; docker rm --force scisearcher-smoke >/dev/null' EXIT
+          address=$(docker port scisearcher-smoke 8080/tcp)
+          curl --fail --silent --show-error --retry 12 --retry-connrefused \
+            --retry-delay 1 --max-time 5 "http://$address/healthz"
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "http://$address/")
+          test "$status" = 401
+          curl --fail --silent --show-error --user admin:smoke-test --output /dev/null "http://$address/"
+          timeout 25s bash -c 'until [ "$(docker inspect --format "{{.State.Health.Status}}" scisearcher-smoke)" = healthy ]; do sleep 1; done'
+
+      - name: Publish to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"

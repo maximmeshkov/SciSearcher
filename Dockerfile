@@ -16,4 +16,6 @@ COPY static ./static
 
 USER 10001:10001
 EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import http.client\nconnection = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)\nconnection.request('GET', '/healthz')\nraise SystemExit(connection.getresponse().status != 200)"]
 CMD ["python", "app.py"]
