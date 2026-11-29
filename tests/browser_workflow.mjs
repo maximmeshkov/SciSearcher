@@ -10,9 +10,11 @@ const profile = await mkdtemp(join(tmpdir(), "scisearcher-browser-"));
 const chrome = spawn(process.env.CHROME_BIN || "google-chrome", [
   "--headless", "--disable-gpu", "--no-first-run", "--disable-extensions",
   "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank",
-], { windowsHide: true, stdio: "ignore" });
+], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
 let spawnError;
+let chromeStderr = "";
 chrome.on("error", (error) => { spawnError = error; });
+chrome.stderr.on("data", (chunk) => { chromeStderr = (chromeStderr + chunk).slice(-3000); });
 let conn;
 let seq = 0;
 
@@ -20,11 +22,15 @@ async function until(check, label, timeout = 12000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     if (spawnError) throw spawnError;
+    if (chrome.exitCode !== null || chrome.signalCode) {
+      throw new Error("Chrome exited during " + label + ": " + (chrome.exitCode ?? chrome.signalCode)
+        + "\n" + chromeStderr);
+    }
     const result = await check();
     if (result) return result;
     await delay(100);
   }
-  throw new Error("Timed out: " + label);
+  throw new Error("Timed out: " + label + (chromeStderr ? "\n" + chromeStderr : ""));
 }
 
 function cdp(method, params = {}) {
@@ -64,7 +70,7 @@ try {
   const port = await until(async () => {
     try { return (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]; }
     catch (error) { if (error.code !== "ENOENT") throw error; }
-  }, "Chrome debugger");
+  }, "Chrome debugger", 35000);
   const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
   conn = new WebSocket(tabs.find((target) => target.type === "page").webSocketDebuggerUrl);
   await until(() => conn.readyState === WebSocket.OPEN, "browser connection");
