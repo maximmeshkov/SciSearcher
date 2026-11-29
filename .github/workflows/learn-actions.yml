@@ -1,0 +1,8 @@
+name: Learn Actions
+on: workflow_dispatch
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: docker --version
+      - run: echo "test action from SciSearcher"
