@@ -510,15 +510,20 @@ class Catalog:
             self._sync_files()
         return (article_id, added) if visible else (None, 0)
 
-    def pending(self, library_id, limit):
-        with self.connection() as db:
-            return list(db.execute(f"""SELECT a.id, a.pdf_url, a.doi, a.title FROM visible_memberships m
-                JOIN articles a ON a.id = m.article_id
-                WHERE m.library_id = ? AND a.download_status IN ('pending', 'failed')
-                AND a.pdf_url <> '' AND a.body = '' AND a.retry_at <= ?
+    def pending(self, library_id, limit, *, reserve=False):
+        with self.connection(write=reserve) as db:
+            items = list(db.execute(f"""SELECT a.id,a.pdf_url,a.doi,a.title,a.download_status,
+                    COALESCE(d.attempts,0) AS attempts
+                FROM visible_memberships m JOIN articles a ON a.id=m.article_id
+                LEFT JOIN discovery d ON d.article_id=a.id
+                WHERE m.library_id=? AND a.download_status IN ('pending','failed')
+                AND a.pdf_url<>'' AND a.body='' AND a.retry_at<=? AND COALESCE(d.status,'')<>'checking'
                 AND NOT EXISTS(SELECT 1 FROM attachments f WHERE f.article_id=a.id AND {LOCAL_FILE})
-                AND NOT EXISTS(SELECT 1 FROM discovery d WHERE d.article_id=a.id AND d.status='checking')
-                ORDER BY a.retry_at, a.id LIMIT ?""", (library_id, now(), limit)))
+                ORDER BY a.retry_at,a.id LIMIT ?""", (library_id, now(), limit)))
+            if reserve:
+                db.executemany("""INSERT INTO discovery(article_id,status) VALUES (?,'checking')
+                    ON CONFLICT(article_id) DO UPDATE SET status='checking'""", [(item["id"],) for item in items])
+            return items
 
     def download_failed(self, article_id, reason):
         with self.connection(write=True) as db:

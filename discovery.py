@@ -66,18 +66,12 @@ class Discovery:
 
     def _claim(self):
         with self.catalog.connection(write=True) as db:
-            # A running search gets the first batch of direct links. A link already claimed here
-            # is excluded from that batch by Catalog.pending, including across library memberships.
             item = db.execute(f"""SELECT a.id,a.doi,a.pdf_url,a.license,a.download_status,
                     COALESCE(d.attempts,0) AS attempts
                 FROM articles a LEFT JOIN discovery d ON d.article_id=a.id
                 WHERE {MISSING} AND COALESCE(d.status,'') <> 'checking'
                 AND CASE WHEN a.download_status='pending' THEN a.retry_at<=?
                          ELSE COALESCE(d.next_try,0)<=? END
-                AND NOT (a.pdf_url<>'' AND a.download_status IN ('pending','failed') AND EXISTS (
-                    SELECT 1 FROM visible_memberships m JOIN runs r ON r.library_id=m.library_id
-                    JOIN libraries l ON l.id=m.library_id WHERE m.article_id=a.id
-                    AND r.status='running' AND json_extract(l.config,'$.download_open_access')))
                 AND EXISTS (SELECT 1 FROM visible_memberships m JOIN libraries l ON l.id=m.library_id
                     WHERE m.article_id=a.id AND (d.requested_by=m.library_id OR
                     (l.enabled AND json_extract(l.config,'$.download_open_access') AND
@@ -89,13 +83,12 @@ class Discovery:
                     ON CONFLICT(article_id) DO UPDATE SET status='checking'""", (item["id"],))
             return item
 
-    def _lookup(self, item):
+    def _lookup(self, item, *, direct):
         errors = []
-        if item["download_status"] == "pending":
+        if direct:
             try:
                 found = self.indexer.fetch_pdf(item)
             except ValueError as error:
-                self.catalog.download_failed(item["id"], str(error)[:300])
                 return "failed", str(error)[:500]
         else:
             fallback = (item["pdf_url"], item["license"], item["pdf_url"]) if item["pdf_url"] else None
@@ -105,19 +98,35 @@ class Discovery:
             return "found", ""
         return ("failed", " · ".join(errors)[:500]) if errors else ("no_copy", "")
 
-    def run_once(self):
-        item = self._claim()
-        if not item:
-            return False
+    def _process(self, item, *, direct=False):
+        direct = direct or item["download_status"] == "pending"
         try:
-            state, detail = self._lookup(item)
+            state, detail = self._lookup(item, direct=direct)
         except Exception:
             logging.exception("Ошибка обработки PDF статьи %s", item["id"])
             state, detail = "failed", "Ошибка обработки файла. Подробности в журнале."
+        if direct and state == "failed":
+            self.catalog.download_failed(item["id"], detail[:300])
         delay = 30 * 86400 if state in ("found","no_copy") else 3600 * min(168, 2**min(item["attempts"],8))
         with self.catalog.connection(write=True) as db:
             db.execute("""UPDATE discovery SET status=?,detail=?,next_try=?,requested_by=NULL,attempts=attempts+1
                 WHERE article_id=?""", (state, detail, int(time.time())+delay, item["id"]))
+        return state, detail
+
+    def run_direct(self, library_id):
+        """Process one due direct link and report its result to a search run."""
+        items = self.catalog.pending(library_id, 1, reserve=True)
+        if items:
+            item = items[0]
+            state, detail = self._process(item, direct=True)
+            return item["id"], state, detail
+        return None
+
+    def run_once(self):
+        item = self._claim()
+        if not item:
+            return False
+        self._process(item)
         return True
 
     def run(self):

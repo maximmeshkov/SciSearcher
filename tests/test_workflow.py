@@ -159,6 +159,31 @@ class WorkflowTest(unittest.TestCase):
                             for article in articles))
         self.assertEqual(len(self.request(f"/api/libraries/{library}/runs")), 1)
 
+    def test_direct_pdf_is_downloaded_while_search_is_still_running(self):
+        received_first_page = threading.Event()
+        finish_search = threading.Event()
+
+        def search(*_):
+            yield [{"title": "Load-pull RF experiment", "doi": SAMPLE_DOI,
+                    "pdf_url": COPY, "license": "cc-by"}]
+            received_first_page.set()
+            if not finish_search.wait(4):
+                raise TimeoutError("The test did not release the search.")
+
+        self.indexer.search = search
+        try:
+            library = self.add_library("RF", ["load-pull"], [{"kind": "openalex"}])
+            self.assertTrue(received_first_page.wait(2))
+            self.assertTrue(self.indexer.discovery.run_once())
+            article, = self.request(f"/api/libraries/{library}/articles")["items"]
+            self.assertEqual((article["content_kind"], article["local_pdf"]), ("full_text", True))
+            run, = self.request(f"/api/libraries/{library}/runs")
+            self.assertEqual(run["status"], "running")
+        finally:
+            finish_search.set()
+        self.wait_for_run(library)
+        self.assertEqual(self.downloads, [COPY])
+
     def test_library_accepts_a_long_topic_and_exclusion_list(self):
         keywords = [f"RF measurement {n}" for n in range(100)]
         exclusions = [f"unrelated topic {n}" for n in range(100)]

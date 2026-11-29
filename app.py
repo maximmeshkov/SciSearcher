@@ -373,17 +373,16 @@ class Indexer:
                     if unavailable:
                         break
             if cfg["download_open_access"]:
-                for doc in self.catalog.pending(cfg["id"], DOWNLOAD_LIMIT):
-                    try:
-                        raw, provenance = self.fetch_pdf(doc)
-                    except Exception as error:
-                        self.catalog.download_failed(doc["id"], str(error)[:300])
-                        errors.append(f"Статья {doc['id']} — загрузка PDF: {str(error)[:200]}")
-                        continue
-                    stored = self.store_pdf(doc["id"], raw, provenance=provenance)
-                    downloaded += int(stored)
-                    if stored and not self.parser and (problem := self.catalog.article(doc["id"])["download_error"]):
-                        errors.append(f"Статья {doc['id']} — {problem}")
+                for _ in range(DOWNLOAD_LIMIT):
+                    if self.stop.is_set() or not (result := self.discovery.run_direct(cfg["id"])):
+                        break
+                    article_id, state, detail = result
+                    if state == "failed":
+                        errors.append(f"Статья {article_id} — загрузка PDF: {detail[:200]}")
+                    if state == "found":
+                        downloaded += 1
+                        if not self.parser and (problem := self.catalog.article(article_id)["download_error"]):
+                            errors.append(f"Статья {article_id} — {problem}")
                 if not cfg["enabled"]:
                     self.discovery.queue_unchecked(cfg["id"])
             status = ("partial" if errors else "ok") if successful_queries or not sources else "error"
