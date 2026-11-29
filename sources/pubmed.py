@@ -3,10 +3,12 @@
 import re
 from calendar import month_abbr
 from datetime import date
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree as ET
 
-from .common import ISSN_FIELD, METADATA_LIMIT, RequestInterval, fetch_json, issn_filter, record
+from .common import ISSN_FIELD, METADATA_LIMIT, RequestInterval, fetch_json, issn_filter, normalize_doi, record
+from .net import retry_metadata
+
 
 SPEC = {
     "kind": "pubmed", "label": "PubMed", "mode": "search", "fields": [ISSN_FIELD],
@@ -14,6 +16,9 @@ SPEC = {
 }
 
 _BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
+_ID_CONVERTER = "https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/"
+_PMC_BUCKET = "pmc-oa-opendata"
+_PMC_ARCHIVE = f"https://{_PMC_BUCKET}.s3.amazonaws.com"
 _request = RequestInterval(0.35)
 _MONTHS = {month.lower(): i for i, month in enumerate(month_abbr) if month}
 
@@ -87,7 +92,7 @@ def _histories(get, params):
             term = f"({term}) AND {low}:{high}[uid]"
         elif low > 1:
             term = f"({term}) NOT 1:{low - 1}[uid]"
-        data = _request(fetch_json, get, _BASE + "esearch.fcgi", dict(params, term=term))
+        data = retry_metadata(_request, fetch_json, get, _BASE + "esearch.fcgi", dict(params, term=term))
         result = data.get("esearchresult") or {}
         count = str(result.get("count", ""))
         if not count.isdecimal() or result.get("ERROR"):
@@ -134,7 +139,8 @@ def pages(source, keyword, since, limit, get):
         while len(seen) < total:
             size = min(limit, 100, total - len(seen))
             url = _BASE + "efetch.fcgi?" + urlencode(dict(fetch, retstart=len(seen), retmax=size))
-            root = ET.fromstring(_request(get, url, METADATA_LIMIT, accept="application/xml, text/xml"))
+            payload = retry_metadata(_request, get, url, METADATA_LIMIT, accept="application/xml, text/xml")
+            root = ET.fromstring(payload)
             if root.tag != "PubmedArticleSet" or root.find("ERROR") is not None:
                 raise ValueError("PubMed не вернул страницу публикаций.")
             articles = [_record(entry) for entry in root if entry.tag in {"PubmedArticle", "PubmedBookArticle"}]
@@ -152,3 +158,38 @@ def pages(source, keyword, since, limit, get):
 
 def search(source, keyword, since, limit, get):
     return next(pages(source, keyword, since, limit, get))
+
+
+def resolve(doi, external_id, get):
+    """Check the open-access archive for a known PMID."""
+    if not re.fullmatch(r"[0-9]{1,12}", external_id):
+        return
+    params = {"ids": external_id, "idtype": "pmid", "versions": "yes", "format": "json", "tool": "SciSearcher"}
+    response = retry_metadata(_request, fetch_json, get, _ID_CONVERTER, params)
+    for publication in response.get("records") or []:
+        pmcid = publication.get("pmcid") or ""
+        if str(publication.get("pmid")) != external_id or not re.fullmatch(r"PMC[0-9]+", pmcid):
+            continue
+        if doi and normalize_doi(publication.get("doi")) != doi:
+            continue
+        versions = publication.get("versions") or []
+        for version in sorted(versions, key=lambda item: not item.get("current")):
+            accession = version.get("pmcid") or ""
+            if not re.fullmatch(re.escape(pmcid) + r"\.[0-9]+", accession):
+                continue
+            try:
+                info = retry_metadata(fetch_json, get, f"{_PMC_ARCHIVE}/metadata/{accession}.json", {})
+            except ValueError as error:
+                if str(error) == f"{_PMC_BUCKET}.s3.amazonaws.com: HTTP 404":
+                    continue
+                raise
+            if (info.get("is_pmc_openaccess") is not True or info.get("pmcid") != pmcid
+                    or str(info.get("pmid")) != external_id or (doi and normalize_doi(info.get("doi")) != doi)):
+                continue
+            license_code = info.get("license_code")
+            if license_code not in ("CC BY", "CC0"):
+                continue
+            pdf = urlsplit(info.get("pdf_url") or "")
+            if pdf.scheme == "s3" and pdf.netloc == _PMC_BUCKET and pdf.path == f"/{accession}/{accession}.pdf":
+                url = _PMC_ARCHIVE + pdf.path + (f"?{pdf.query}" if pdf.query else "")
+                yield url, license_code, f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/"

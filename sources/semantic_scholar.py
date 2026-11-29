@@ -7,7 +7,7 @@ from datetime import date
 from functools import partial
 
 from .common import RequestInterval, fetch_json, record
-from .types import Getter, SourceSpec
+from .types import Getter, SourceSpec, SourceUnavailable
 
 
 SPEC: SourceSpec = {
@@ -47,8 +47,9 @@ def pages(source, keyword: str, since: date, limit: int, get: Getter):
         try:
             response = _request(fetch_json, request, _ENDPOINT, params)
         except ValueError as error:
-            if not key and str(error) in ("api.semanticscholar.org: HTTP 403", "api.semanticscholar.org: HTTP 429"):
-                raise ValueError(f"{error}. Для именного доступа задайте SEMANTIC_SCHOLAR_API_KEY.") from error
+            if str(error) in {f"api.semanticscholar.org: HTTP {status}" for status in (401, 403, 429)}:
+                hint = "" if key else " Для именного доступа предусмотрен SEMANTIC_SCHOLAR_API_KEY."
+                raise SourceUnavailable(f"{error}.{hint}") from error
             raise
         items = response.get("data")
         if not isinstance(items, list):

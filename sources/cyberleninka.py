@@ -7,6 +7,7 @@ from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree as ET
 
 from .common import METADATA_LIMIT, is_reusable_license, normalize_doi, record, web_url
+from .net import retry_metadata
 from .types import Getter, SourceSpec
 
 
@@ -60,7 +61,8 @@ def pages(source, _keyword: str, since: date, limit: int, get: Getter):
         params["set"] = selected
     seen = set()
     while True:
-        payload = get(_ENDPOINT + "?" + urlencode(params), METADATA_LIMIT, accept="application/xml, text/xml")
+        payload = retry_metadata(get, _ENDPOINT + "?" + urlencode(params), METADATA_LIMIT,
+                                 accept="application/xml, text/xml")
         if b"<!DOCTYPE" in payload.replace(b"\0", b"").upper():
             raise ValueError("Объявления DOCTYPE в ленте OAI запрещены.")
         root = ET.fromstring(payload)

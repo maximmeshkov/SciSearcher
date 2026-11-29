@@ -80,7 +80,8 @@ def _crossref_pdf(item) -> tuple[str, str]:
 
 def _by_doi(doi, get):
     params = {"mailto": email} if (email := os.getenv("CROSSREF_MAILTO")) else {}
-    item = fetch_json(get, f"{_ENDPOINT}/{quote(doi, safe='/')}", params).get("message") or {}
+    endpoint = f"{_ENDPOINT}/{quote(doi, safe='/')}"
+    item = _retry_429(get, fetch_json, endpoint, params).get("message") or {}
     return item if normalize_doi(item.get("DOI")) == doi else None
 
 
@@ -163,9 +164,13 @@ def search(source: dict, keyword: str, since: date, limit: int, get: Getter) -> 
 
 
 def _works_with_retry(get, params):
+    return _retry_429(get, _message, params)
+
+
+def _retry_429(get, request, *args):
     for attempt in range(3):
         try:
-            return _message(get, params)
+            return request(get, *args)
         except ValueError as error:
             if get is not get_bytes or str(error) != "api.crossref.org: HTTP 429" or attempt == 2:
                 raise

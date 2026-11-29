@@ -4,7 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -132,6 +132,20 @@ class WorkflowTest(unittest.TestCase):
             time.sleep(0.04)
         self.fail("Фоновый запуск не завершился")
 
+    def test_library_accepts_a_long_topic_and_exclusion_list(self):
+        keywords = [f"RF measurement {n}" for n in range(100)]
+        exclusions = [f"unrelated topic {n}" for n in range(100)]
+        library = self.request("/api/libraries", "POST", {
+            "name": "Microwave research", "enabled": False, "keywords": keywords,
+            "exclude": exclusions, "sources": [{"kind": "ieee"}],
+        }, 201)
+        path = f"/api/libraries/{library['id']}"
+        saved = next(row for row in self.request("/api/libraries") if row["id"] == library["id"])
+        self.assertEqual((saved["keywords"], saved["exclude"]), (keywords, exclusions))
+        for field in ("keywords", "exclude"):
+            with self.subTest(field=field):
+                self.request(path, "PUT", {**library, field: library[field] + ["one more"]}, 400)
+
     def test_multisource_routes_and_exports_load_pull(self):
         self.assertEqual({item["kind"] for item in self.request("/api/sources")},
                          {"openalex", "crossref", "rss", "ieee", "arxiv", "pubmed", "semantic_scholar",
@@ -187,6 +201,17 @@ class WorkflowTest(unittest.TestCase):
         self.request(f"/api/libraries/{general}/run", "POST", expected=202)
         self.assertEqual(self.wait_for_run(general, minimum_runs=2)["added"], 0)
         self.assertEqual(self.downloads, [COPY])
+
+    def test_amplifier_phrases_include_plural_ieee_titles(self):
+        titles = (
+            "Input-Harmonic-Controlled Broadband Continuous Class-F Power Amplifiers for Sub-6-GHz 5G Applications",
+            "Investigation of Input–Output Waveform Engineered Continuous Inverse Class F Power Amplifiers",
+        )
+        for word in ("class-F power amplifier", "class-F power amplifiers"):
+            matches = matcher({"keywords": [word], "exclude": [], "match": "any"})
+            for title in titles:
+                self.assertTrue(matches({"title": title}))
+            self.assertFalse(matches({"title": "Class F power amplifiersetting"}))
 
     def test_local_match_equivalence(self):
         matches = matcher({"keywords": ["load-pull", "GaN"], "match": "all", "exclude": ["tutorial"]})
@@ -262,6 +287,27 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(libraries[second]["keywords"], ["GaN"])
         self.assertEqual(self.request(f"/api/libraries/{first}/runs"), [])
 
+    def test_selecting_a_source_without_phrases_saves_it_without_starting_search(self):
+        library = self.request("/api/libraries", "POST", {
+            "name": "Load-Pull", "sources": [{"kind": "openalex"}], "interval_hours": 7,
+        }, 201)
+        path = f"/api/libraries/{library['id']}"
+        self.assertEqual(library["sources"], [{"kind": "openalex"}])
+        self.assertEqual(library["keywords"], [])
+        self.assertIsNone(library["next_search_at"])
+        self.request(path + "/run", "POST", expected=409)
+        self.assertEqual(self.request(path + "/runs"), [])
+        self.assertEqual(self.queries, [])
+
+        result = self.request(path, "PUT", {**library, "keywords": ["load-pull"]})
+        self.assertTrue(result["next_search_at"])
+        run = self.wait_for_run(library["id"])
+        self.assertEqual(self.queries, [("openalex", "load-pull")])
+        saved = next(item for item in self.request("/api/libraries") if item["id"] == library["id"])
+        self.assertEqual(datetime.fromisoformat(saved["next_search_at"]),
+                         datetime.fromisoformat(run["finished_at"]) + timedelta(hours=7))
+        self.assertGreater(run["added"], 0)
+
     def test_disappeared_article_returns_error_when_upload_cannot_be_saved(self):
         library = self.add_library("Load-pull", ["load-pull"], [{"kind": "openalex"}], enabled=False)
         article_id, _ = self.catalog.add_article(library, standardized({"title": "Load-pull"}, {"kind": "openalex"}))
@@ -274,7 +320,6 @@ class WorkflowTest(unittest.TestCase):
                             mime="application/octet-stream")
 
     def test_library_without_search_takes_files_and_reports_repeats(self):
-        self.request("/api/libraries", "POST", {"name": "No phrases", "sources": [{"kind": "openalex"}]}, 400)
         manual = self.request("/api/libraries", "POST", {"name": "Datasheets", "keywords": [], "sources": []}, 201)
         notes = self.upload(manual["id"], "notes.md", b"# Pinout\n\nVDD is pin 1.")
         self.assertEqual((notes["duplicate"], notes["content_kind"]), (False, "full_text"))

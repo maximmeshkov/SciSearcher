@@ -9,6 +9,24 @@ import ssl
 import time
 from urllib.parse import quote, urljoin, urlsplit
 
+from .types import SourceUnavailable
+
+
+class TemporaryFetchError(ValueError):
+    """A request may succeed if tried again."""
+
+
+def retry_metadata(request, *args, **kwargs):
+    try:
+        return request(*args, **kwargs)
+    except TemporaryFetchError:
+        time.sleep(2)
+    try:
+        return request(*args, **kwargs)
+    except TemporaryFetchError as error:
+        raise SourceUnavailable(str(error)) from error
+
+
 _TLS = ssl.create_default_context()
 _REDIRECTS = {301, 302, 303, 307, 308}
 
@@ -93,7 +111,8 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
                     url = next_url
                     continue
                 if response.status != 200:
-                    raise ValueError(f"{host}: HTTP {response.status}")
+                    failure = TemporaryFetchError if response.status in (502, 503, 504) else ValueError
+                    raise failure(f"{host}: HTTP {response.status}")
                 length = response.getheader("Content-Length")
                 if length and length.isdecimal() and int(length) > limit:
                     raise ValueError(f"{host}: ответ превышает {limit} байт")
@@ -113,7 +132,8 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
                     raise ValueError(f"{host}: ответ превышает {limit} байт")
                 return bytes(body)
         except (OSError, http.client.HTTPException) as error:
-            raise ValueError(f"{host}: {type(error).__name__} при получении ответа") from error
+            failure = TemporaryFetchError if isinstance(error, TimeoutError) else ValueError
+            raise failure(f"{host}: {type(error).__name__} при получении ответа") from error
         finally:
             connection.close()
             if raw_socket is not None:

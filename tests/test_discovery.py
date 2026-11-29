@@ -54,6 +54,20 @@ class DiscoveryQueueTest(unittest.TestCase):
         self.assertGreater(items[0]["discovery_next_try"], 0)
         self.assertFalse(self.queue.run_once())
 
+    def test_unscheduled_search_queues_unchecked_copies_without_resetting_retries(self):
+        self.catalog.save_library(library_config({
+            "name": "Load-pull", "keywords": ["load-pull"], "sources": [{"kind": "crossref"}],
+            "enabled": False,
+        }), self.library)
+        search = lambda *_: [{"title": "Load-pull fixture", "doi": "10.1000/oa"}]
+        indexer = Indexer(self.catalog, search=search)
+        for repeat in range(2):
+            self.catalog.queue(self.library)
+            self.assertTrue(indexer.run_next())
+            with patch.object(indexer.discovery, "_lookup", return_value=("no_copy", "")):
+                self.assertEqual(indexer.discovery.run_once(), not repeat)
+        self.assertEqual(indexer.discovery.status(self.library)["no_copy"], 1)
+
     def test_local_pdf_awaiting_mineru_is_not_downloaded_again(self):
         paper = self.add("ready")
         self.indexer.parser = Mock()

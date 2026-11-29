@@ -24,11 +24,13 @@ from mineru import MinerU
 from rag import Rag, RagUnavailable
 from sources import allows_abstract_export, fetch_pages, get_bytes, lookup_publication, pdf_error, resolved_pdf, source_specs
 from sources.browser import valid_template
+from sources.types import SourceUnavailable
 
 
 STATIC = Path(__file__).resolve().parent / "static"
 PAGE_SIZE = 500
 DOWNLOAD_LIMIT = 40
+MAX_LIBRARY_PHRASES = 100
 # Only downloads from the internet are limited: a server must not be able to fill the disk.
 MAX_DOWNLOAD_BYTES = int(os.environ.get("MAX_DOWNLOAD_MB", "200")) * 1024 * 1024
 PARSED_FORMATS = ("pdf", "djvu")  # the article's own document; MinerU turns it into text
@@ -60,8 +62,8 @@ def text_field(data, key, max_length):
 
 def phrases(data, key):
     values = data.get(key, [])
-    if not isinstance(values, list) or len(values) > 12:
-        raise ValueError("Укажите до 12 ключевых фраз в каждом списке.")
+    if not isinstance(values, list) or len(values) > MAX_LIBRARY_PHRASES:
+        raise ValueError(f"Укажите до {MAX_LIBRARY_PHRASES} фраз в каждом списке.")
     result = {}
     for item in values:
         value = text_field({key: item}, key, 120)
@@ -78,7 +80,6 @@ def library_config(data):
     match = data.get("match", "any")
     if not name or match not in ("any", "all"):
         raise ValueError("Укажите название и правило совпадения.")
-    # No sources: the library is filled by hand. A source searches by the phrases, so it needs one.
     supplied_sources = data.get("sources", [])
     supplied_browser = data.get("browser_sources", [])
     if not isinstance(supplied_sources, list) or not isinstance(supplied_browser, list):
@@ -105,8 +106,6 @@ def library_config(data):
                     raise ValueError(f"Проверьте формат поля «{field['label']}».")
                 source[field_name] = value
         spec = specs[kind]
-        if not keywords and spec.get("lookup") != "doi":
-            raise ValueError("Для поиска по источникам нужна хотя бы одна ключевая фраза.")
         if spec["mode"] == "browser" and not valid_template(source.get("url") or spec["template"]):
             raise ValueError("Укажите адрес сайта с {query} в пути или параметре запроса.")
         group = browser_sources if spec["mode"] == "browser" else sources
@@ -131,10 +130,13 @@ def matcher(config):
     def prepare(text):
         return normalize(re.sub(r"[-\u2010-\u2015\u2212]", " ", text))
 
-    positive = [re.compile(r"(?<!\w)" + re.escape(prepare(term)) + r"(?!\w)")
-                for term in config["keywords"]]
-    negative = [re.compile(r"(?<!\w)" + re.escape(prepare(term)) + r"(?!\w)")
-                for term in config["exclude"]]
+    def term_pattern(term):
+        prefix, separator, last = prepare(term).rpartition(" ")
+        ending = "amplifiers?" if last in {"amplifier", "amplifiers"} else re.escape(last)
+        return re.compile(r"(?<!\w)" + re.escape(prefix + separator) + ending + r"(?!\w)")
+
+    positive = [term_pattern(term) for term in config["keywords"]]
+    negative = [term_pattern(term) for term in config["exclude"]]
     combine = all if config["match"] == "all" else any
 
     def matches(paper):
@@ -317,7 +319,8 @@ class Indexer:
             days = cfg["lookback_days"]
             since = date.today() - timedelta(days=days) if days else date.min
             specs = {spec["kind"]: spec for spec in source_specs()}
-            for source in cfg["sources"]:
+            sources = cfg["sources"] if cfg["keywords"] else []
+            for source in sources:
                 spec = specs.get(source["kind"])
                 if not spec:
                     errors.append(f"Источник {source['kind']} недоступен в этой установке.")
@@ -331,8 +334,11 @@ class Indexer:
                         rows = self.search(source, keyword, since, PAGE_SIZE)
                         pages = iter((rows,)) if isinstance(rows, list) else iter(rows)
                     except Exception as error:
-                        errors.append(f"{label} · {keyword or 'RSS'} — {str(error)[:300]}")
+                        errors.append(f"{label} · {keyword or 'лента'} — {str(error)[:300]}")
+                        if isinstance(error, SourceUnavailable):
+                            break
                         continue
+                    unavailable = False
                     position = 0
                     received_page = False
                     while not self.stop.is_set():
@@ -345,7 +351,8 @@ class Indexer:
                             break
                         except Exception as error:
                             successful_queries += int(received_page)
-                            errors.append(f"{label} · {keyword or 'RSS'} — {str(error)[:300]}")
+                            errors.append(f"{label} · {keyword or 'лента'} — {str(error)[:300]}")
+                            unavailable = isinstance(error, SourceUnavailable)
                             break
                         received_page = True
                         for paper in papers:
@@ -361,6 +368,10 @@ class Indexer:
                                     continue
                                 found.add(article_id)
                                 added += new_membership
+                                if new_membership and cfg["enabled"] and cfg["download_open_access"]:
+                                    self.discovery.wake.set()
+                    if unavailable:
+                        break
             if cfg["download_open_access"]:
                 for doc in self.catalog.pending(cfg["id"], DOWNLOAD_LIMIT):
                     try:
@@ -373,8 +384,11 @@ class Indexer:
                     downloaded += int(stored)
                     if stored and not self.parser and (problem := self.catalog.article(doc["id"])["download_error"]):
                         errors.append(f"Статья {doc['id']} — {problem}")
-            # A library without sources has nothing to search, and that is not an error.
-            status = ("partial" if errors else "ok") if successful_queries or not cfg["sources"] else "error"
+                if found and not cfg["enabled"]:
+                    self.discovery.queue_unchecked(cfg["id"])
+                else:
+                    self.discovery.wake.set()
+            status = ("partial" if errors else "ok") if successful_queries or not sources else "error"
         except Exception as error:
             logging.exception("Сбой обработки библиотеки %s", run["library_id"])
             errors.append(f"Обработка прервана: {str(error)[:300]}")
@@ -724,6 +738,8 @@ class Api(BaseHTTPRequestHandler):
                 self.send_json({**preview, "article_id": article_id, "added": bool(added)}, 201 if added else 200)
                 return
             if method == "POST" and match[2] == "run":
+                if rows[0]["sources"] and not rows[0]["keywords"]:
+                    raise HttpError(409, "Задайте поисковые фразы в настройках библиотеки.")
                 status = catalog.queue(library_id)
                 self.server.indexer.wake.set()
                 self.send_json({"status": status}, 202)

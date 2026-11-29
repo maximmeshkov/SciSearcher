@@ -78,6 +78,17 @@ class CrossrefPagesTest(unittest.TestCase):
         self.assertEqual(cursors, ["*", "page-2", "page-2"])
         sleep.assert_called_once_with(2)
 
+    def test_exact_doi_lookup_retries_a_temporary_crossref_rate_limit(self):
+        work = item(1)
+        with (patch.object(crossref, "fetch_json", side_effect=[
+                ValueError("api.crossref.org: HTTP 429"), {"message": work}]) as fetch,
+              patch.object(crossref.time, "sleep") as sleep):
+            record = crossref.publication(work["DOI"], crossref.get_bytes)
+        self.assertEqual(record["doi"], work["DOI"])
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(fetch.call_args_list[0], fetch.call_args_list[1])
+        sleep.assert_called_once_with(2)
+
     def test_title_import_retries_a_temporary_crossref_rate_limit(self):
         response = {"message": {"items": [item(1)]}}
         with (patch.object(crossref, "fetch_json",

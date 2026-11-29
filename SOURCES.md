@@ -9,7 +9,7 @@
 | Источник | Как используется |
 |---|---|
 | OpenAlex, Crossref, IEEE Xplore | Фоновый поиск с пагинацией. Для IEEE с ключом `IEEE_API_KEY` используется Xplore. Без ключа поиск идёт по записям, зарегистрированным [IEEE в Crossref](https://www.crossref.org/members/prep/263/), включая материалы конференций. |
-| arXiv, PubMed | Поиск по фразе через Atom и NCBI E-utilities. Для PDF arXiv проверяется лицензия записи. |
+| arXiv, PubMed | Поиск по фразе через Atom и NCBI E-utilities. Для PDF arXiv проверяется лицензия записи. Для известных PMID дополнительно проверяются версия и лицензия в [официальном архиве PMC](https://pmc.ncbi.nlm.nih.gov/tools/pmcaws/). |
 | Semantic Scholar | Поиск по Academic Graph. Для именного доступа задай `SEMANTIC_SCHOLAR_API_KEY` на сервере. |
 | КиберЛенинка, RSS/Atom | Сбор метаданных ленты и проверка ключевых слов внутри SciSearcher. Для КиберЛенинки можно указать коллекцию OAI-PMH и период. [Список коллекций](https://cyberleninka.ru/oai?verb=ListSets) |
 | СВЧ и схемотехника | Три поиска через Crossref с ISSN журналов IEEE T-MTT, IEEE TCAS-I и International Journal of Circuit Theory and Applications. ISSN можно заменить в настройках библиотеки. |

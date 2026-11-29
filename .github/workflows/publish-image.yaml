@@ -24,6 +24,30 @@ jobs:
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" .
 
+      - name: Run the test suite inside the release image
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/verification-tests,readonly" \
+            "$IMAGE" sh -ec '
+              work=$(mktemp -d)
+              cp -R /app/. "$work/"
+              cp -R /verification-tests "$work/tests"
+              cd "$work"
+              python -B -m unittest discover -s tests
+            '
+
+      - name: Test the library workflow in Chrome
+        run: |
+          fixture=scisearcher-browser-fixture
+          docker run --rm --detach --name "$fixture" --publish 127.0.0.1::8080 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/verification-tests,readonly" \
+            --env PYTHONPATH=/app "$IMAGE" python /verification-tests/browser_fixture.py
+          trap 'docker logs "$fixture"; docker stop "$fixture" >/dev/null' EXIT
+          address=$(docker port "$fixture" 8080/tcp)
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-all-errors \
+            --max-time 2 "http://$address/healthz"
+          node tests/browser_workflow.mjs "http://$address/"
+
       - name: Check that the container starts and requires login
         run: |
           docker run --detach --name scisearcher-smoke --publish 127.0.0.1::8080 \

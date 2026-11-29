@@ -39,5 +39,9 @@ class Candidate(TypedDict, total=False):
     keywords: list[str]
 
 
+class SourceUnavailable(ValueError):
+    """The provider cannot serve the rest of this run."""
+
+
 class Getter(Protocol):
     def __call__(self, url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -> bytes: ...

@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from sources import cyberleninka, semantic_scholar
 from sources.net import get_bytes
+from sources.types import SourceUnavailable
 
 
 def oai(batch):
@@ -49,7 +50,7 @@ class SemanticScholarTest(unittest.TestCase):
         with patch.dict("os.environ", {"SEMANTIC_SCHOLAR_API_KEY":""}):
             def denied(url, limit, *, accept):
                 raise ValueError("api.semanticscholar.org: HTTP 403")
-            with self.assertRaisesRegex(ValueError, "403"):
+            with self.assertRaisesRegex(SourceUnavailable, "403"):
                 semantic_scholar.search({}, "load-pull", date.min, 10, denied)
             with self.assertRaisesRegex(ValueError, "токен"):
                 list(semantic_scholar.pages({}, "load-pull", date.min, 10,
@@ -78,6 +79,21 @@ class SemanticScholarTest(unittest.TestCase):
 
 
 class CyberLeninkaTest(unittest.TestCase):
+    def test_http_503_on_the_same_page_is_retried_once(self):
+        busy = MagicMock(status=503)
+        busy.__enter__.return_value = busy
+        ok = MagicMock(status=200)
+        ok.__enter__.return_value = ok
+        ok.getheader.side_effect = lambda key, default=None: default
+        ok.read1.side_effect = [oai('<error code="noRecordsMatch"/>'), b""]
+        with (patch("sources.net._open_public"), patch("sources.net._TLS"),
+              patch("sources.net.http.client.HTTPConnection") as connection, patch("sources.net.time.sleep")):
+            connection.return_value.getresponse.side_effect = [busy, ok]
+            self.assertEqual(cyberleninka.search({}, "", date.min, 10, get_bytes), [])
+        requests = connection.return_value.request.call_args_list
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0], requests[1])
+
     def test_repository_pages_and_license(self):
         seen = []
         landing = "https://cyberleninka.ru/article/n/measurement"

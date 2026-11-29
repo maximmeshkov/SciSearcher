@@ -125,6 +125,47 @@ class SourceApiTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "диапазона PMID"):
                 list(pubmed._histories(lambda *a, **k: reply(10000), {"term": "wide"}))
 
+    def test_pmc_resolver_checks_the_actual_archive_version_doi_and_license(self):
+        doi = "10.3390/mi15030388"
+        pmid = "38542635"
+        versions = [{"pmcid": "PMC10972205.2", "current": True}, {"pmcid": "PMC10972205.1"}]
+        paper = {"doi": doi, "pmcid": "PMC10972205", "pmid": int(pmid), "versions": versions}
+        prefix = "https://pmc-oa-opendata.s3.amazonaws.com"
+        meta = {"doi": doi, "pmid": int(pmid), "pmcid": "PMC10972205", "is_pmc_openaccess": True}
+
+        def get(url, _limit, *, accept):
+            path = urlsplit(url).path
+            if "idconv" in path:
+                self.assertEqual(parse_qs(urlsplit(url).query)["ids"], [pmid])
+                return json.dumps({"records": [paper]}).encode()
+            accession = path.rsplit("/", 1)[-1].removesuffix(".json")
+            license_code = "CC BY-NC" if accession.endswith(".2") else "CC BY"
+            return json.dumps(meta | {
+                "license_code": license_code, "pdf_url": f"s3://pmc-oa-opendata/{accession}/{accession}.pdf",
+            }).encode()
+
+        with patch.object(pubmed._request, "seconds", 0):
+            rows = list(pubmed.resolve(doi, pmid, get))
+            self.assertEqual(list(pubmed.resolve("10.1000/different", pmid, get)), [])
+            self.assertEqual(list(pubmed.resolve(doi, "", get)), [])
+        self.assertEqual(rows, [(prefix + "/PMC10972205.1/PMC10972205.1.pdf", "CC BY",
+                                 "https://pmc.ncbi.nlm.nih.gov/articles/PMC10972205/")])
+
+    def test_pubmed_read_timeout_is_retried_on_the_same_query(self):
+        from sources.net import TemporaryFetchError
+
+        calls = []
+        def get(url, _limit, *, accept):
+            calls.append(url)
+            if len(calls) == 1:
+                raise TemporaryFetchError("eutils.ncbi.nlm.nih.gov: TimeoutError")
+            return b'{"esearchresult":{"count":"0"}}'
+
+        with patch.object(pubmed._request, "seconds", 0), patch("sources.net.time.sleep"):
+            self.assertEqual(pubmed.search({}, "load-pull", date.min, 4, get), [])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+
     def test_invalid_or_missing_pages_are_not_success(self):
         with patch.object(arxiv._request, "seconds", 0):
             pages = arxiv.pages({}, "load-pull", date.min, 1,

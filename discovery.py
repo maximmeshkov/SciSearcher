@@ -38,6 +38,15 @@ class Discovery:
         self.wake.set()
         return {"queued": len(items)}
 
+    def queue_unchecked(self, library_id):
+        """Allow an on-demand run to check open copies even with its schedule disabled."""
+        with self.catalog.connection(write=True) as db:
+            db.execute(f"""INSERT OR IGNORE INTO discovery(article_id,status,requested_by)
+                SELECT a.id,'queued',m.library_id FROM visible_memberships m JOIN articles a ON a.id=m.article_id
+                WHERE m.library_id=? AND {MISSING} AND a.download_status IN ('unavailable','failed')""",
+                (library_id,))
+        self.wake.set()
+
     def status(self, library_id):
         with self.catalog.connection() as db:
             counts = dict(db.execute(f"""SELECT COALESCE(d.status,'unchecked'),COUNT(*) FROM articles a

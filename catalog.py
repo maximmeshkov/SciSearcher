@@ -276,7 +276,8 @@ class Catalog:
             return [json.loads(row["config"]) | {
                 key: row[key] for key in ("id", "article_count", "full_text_count", "pdf_count", "parse_waiting",
                                           "parse_failed", "last_run_at", "last_status","no_pdf_count","excluded_count")
-            } | {"metadata_only_count": row["article_count"] - row["full_text_count"]}
+            } | {"metadata_only_count": row["article_count"] - row["full_text_count"],
+                         "next_search_at": row["due_at"] if row["enabled"] else None}
                     for row in db.execute(query + " ORDER BY l.id", params)]
 
     @staticmethod
@@ -333,8 +334,7 @@ class Catalog:
         return {"article_id": article_id, "visible": self.visible(article_id,library_id)}
 
     def save_library(self, config, library_id=None):
-        # A library without sources is filled by hand: the scheduler has nothing to run for it.
-        scheduled = config["enabled"] and bool(config.get("sources"))
+        scheduled = bool(config["enabled"] and config.get("sources") and config.get("keywords"))
         with self.connection(write=True) as db:
             values = (json.dumps(config, ensure_ascii=False), scheduled, now())
             if library_id is None:

@@ -72,6 +72,7 @@
           <div>
             <span id="run-status" class="badge"></span>
             <span id="run-meta" class="secondary"></span>
+            <p id="run-text-status" class="secondary" hidden></p>
           </div>
           <button id="show-runs" class="text-button" type="button">Журнал запусков</button>
         </div>
@@ -112,9 +113,6 @@
               <span id="result-count" class="secondary"></span>
             </div>
             <div class="action-row export-actions" role="group" aria-label="Экспорт библиотеки">
-              <label class="checkbox export-choice">
-                <input id="full-text-only" type="checkbox"> Только полные тексты
-              </label>
               <a id="export-md" class="button" download>Markdown</a>
               <a id="export-jsonl" class="button" download>JSONL</a>
             </div>
@@ -125,6 +123,9 @@
               <input id="search" type="search" placeholder="Название, автор, DOI" autocomplete="off">
               <button class="button" type="submit">Найти</button>
             </form>
+            <label class="checkbox">
+              <input id="full-text-only" type="checkbox"> Только полные тексты
+            </label>
             <label class="catalog-filter">Показать
               <select id="scope-filter">
                 <option value="all">Все статьи</option>
@@ -176,59 +177,82 @@
     </header>
     <form id="library-form">
       <div class="settings-body">
-        <section class="settings-section" aria-labelledby="search-settings-heading">
-          <h3 id="search-settings-heading">Правила поиска</h3>
-          <label>
-            Название библиотеки
-            <input name="name" type="text" required maxlength="120" autofocus>
-          </label>
-          <div class="form-grid">
+        <label class="library-name-field">
+          Название библиотеки
+          <input name="name" type="text" required maxlength="120" autofocus>
+        </label>
+        <p id="editor-search-state" class="secondary" aria-live="polite"></p>
+        <details class="settings-disclosure" id="editor-query">
+          <summary>Поисковые фразы <span id="editor-query-count" class="secondary"></span></summary>
+          <div class="settings-section">
+            <div class="form-grid">
+              <label>
+                Ключевые слова и фразы
+                <textarea name="keywords" rows="4" placeholder="По одной фразе в строке"></textarea>
+              </label>
+              <label>
+                Исключить слова и фразы
+                <textarea name="exclude" rows="4" placeholder="По одной фразе в строке"></textarea>
+              </label>
+            </div>
             <label>
-              Ключевые слова и фразы
-              <span class="secondary">Пусто — библиотека без поиска, файлы добавляются вручную</span>
-              <textarea name="keywords" rows="3" placeholder="По одной фразе в строке"></textarea>
+              Правило совпадения
+              <select name="match">
+                <option value="any">Любое ключевое слово или фраза</option>
+                <option value="all">Все ключевые слова и фразы</option>
+              </select>
             </label>
-            <label>
-              Исключить слова и фразы
-              <textarea name="exclude" rows="3" placeholder="По одной фразе в строке"></textarea>
-            </label>
+            <p class="secondary" id="retention-note" hidden>Новые правила применятся при следующем поиске. Найденные статьи сохраняются.</p>
           </div>
-          <label>
-            Правило совпадения
-            <select name="match">
-              <option value="any">Любое ключевое слово или фраза</option>
-              <option value="all">Все ключевые слова и фразы</option>
-            </select>
-          </label>
-          <p class="secondary" id="retention-note" hidden>Новые правила действуют со следующего запуска. Уже найденные статьи остаются в библиотеке.</p>
-        </section>
-        <fieldset class="settings-sources">
-          <legend>Источники этой библиотеки</legend>
-          <div id="editor-sources"></div>
-          <button class="button" id="add-source" type="button">+ Добавить источник</button>
-        </fieldset>
-        <section class="settings-section" aria-labelledby="schedule-settings-heading">
-          <h3 id="schedule-settings-heading">Расписание и загрузка</h3>
-          <div class="form-grid schedule-grid">
-            <label>
-              Период поиска, дней
-              <input name="lookback_days" type="number" min="1" max="3650" step="1" required>
+        </details>
+        <details class="settings-disclosure" id="editor-schedule">
+          <summary>Расписание и скачивание <span id="editor-schedule-summary" class="secondary"></span></summary>
+          <div class="settings-section">
+            <div class="form-grid schedule-grid">
+              <label>
+                Искать публикации за последние, дней
+                <input name="lookback_days" type="number" min="1" max="3650" step="1" required>
+                <span class="secondary">Отсчитывается от даты каждого запуска.</span>
+              </label>
+              <label>
+                Пауза между запусками, часов
+                <input name="interval_hours" type="number" min="1" max="720" step="1" required>
+                <span class="secondary">Отсчитывается после завершения поиска.</span>
+              </label>
+            </div>
+            <label class="checkbox">
+              <input name="all_history" type="checkbox"> Искать за всё доступное время
             </label>
-            <label>
-              Интервал запуска, часов
-              <input name="interval_hours" type="number" min="1" max="720" step="1" required>
+            <label class="checkbox">
+              <input name="enabled" type="checkbox"> Повторять поиск автоматически
             </label>
+            <label class="checkbox">
+              <input name="download_open_access" type="checkbox"> Скачивать открытые PDF
+            </label>
+            <p class="secondary">Поиск обходит выбранные источники и добавляет статьи по мере получения. Разбор скачанных PDF и индексация могут продолжаться после завершения поиска.</p>
           </div>
-          <label class="checkbox">
-            <input name="all_history" type="checkbox"> Искать за всё доступное время
-          </label>
-          <label class="checkbox">
-            <input name="enabled" type="checkbox"> Искать по расписанию
-          </label>
-          <label class="checkbox">
-            <input name="download_open_access" type="checkbox"> Скачивать открытые PDF
-          </label>
-        </section>
+        </details>
+        <details class="settings-disclosure" id="editor-source-settings">
+          <summary>Источники <span id="editor-source-summary" class="secondary"></span></summary>
+          <fieldset class="settings-sources">
+            <legend>Где искать автоматически</legend>
+            <div class="source-choices" id="editor-primary-sources"></div>
+            <details class="settings-disclosure" id="editor-other">
+              <summary>Другие автоматические источники</summary>
+              <div class="source-choices" id="editor-other-sources"></div>
+            </details>
+          </fieldset>
+          <details class="settings-disclosure" id="editor-browser">
+            <summary>Дополнительные ссылки на сайты</summary>
+            <div class="source-choices" id="editor-browser-sources"></div>
+            <p class="secondary">Ссылки для просмотра на сайте и ручного добавления статей.</p>
+          </details>
+          <details class="settings-disclosure" id="editor-parameters">
+            <summary>Отдельные параметры (ISSN, RSS, адрес сайта)</summary>
+            <div id="editor-sources"></div>
+            <button class="button" id="add-source" type="button">Добавить источник с отдельными параметрами</button>
+          </details>
+        </details>
       </div>
       <p id="editor-error" class="form-error" role="alert" hidden></p>
       <footer class="dialog-actions">

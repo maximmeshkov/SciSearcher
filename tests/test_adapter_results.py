@@ -9,7 +9,7 @@ from unittest.mock import patch
 from app import Indexer, library_config
 from catalog import Catalog
 from sources import _REGISTRY, fetch
-from sources.types import Candidate, Field
+from sources.types import Candidate, Field, SourceUnavailable
 
 
 class AdapterResultsTest(unittest.TestCase):
@@ -94,6 +94,29 @@ class AdapterResultsTest(unittest.TestCase):
         self.assertEqual((first["status"], first["found"], first["added"]), ("ok", 140, 140))
         self.assertEqual((second["status"], second["found"], second["added"]), ("ok", 140, 0))
         self.assertEqual(self.catalog.libraries(self.library["id"])[0]["article_count"], 140)
+
+    def test_unavailable_provider_is_tried_once_and_next_source_still_runs(self):
+        config = library_config({
+            "name": "Load-pull", "keywords": ["load-pull", "source-pull", "GaN"],
+            "sources": [{"kind": "semantic_scholar"}, {"kind": "crossref"}],
+            "download_open_access": False,
+        })
+        self.catalog.save_library(config, self.library["id"])
+        calls = []
+
+        def search(source, keyword, *_):
+            calls.append((source["kind"], keyword))
+            if source["kind"] == "semantic_scholar":
+                yield [{"title": "Load-pull before access failed", "doi": "10.1000/first"}]
+                raise SourceUnavailable("HTTP 403")
+            yield [{"title": "GaN Load-pull by Crossref", "doi": "10.1000/second"}]
+
+        self.assertTrue(Indexer(self.catalog, search=search).run_next())
+        run, = self.catalog.runs(self.library["id"])
+        self.assertEqual((run["status"], run["found"]), ("partial", 2))
+        self.assertEqual(len(run["errors"]), 1)
+        self.assertEqual(calls, [("semantic_scholar", "load-pull"), ("crossref", "load-pull"),
+                                 ("crossref", "source-pull"), ("crossref", "GaN")])
 
     def test_later_page_error_keeps_earlier_results_and_allows_next_source(self):
         def incomplete(*args):

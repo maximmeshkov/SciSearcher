@@ -531,7 +531,34 @@ dialog::backdrop { background: #11243480; }
 }
 .settings-section h3, .settings-sources legend { color: #254d41; font-size: .92rem; font-weight: 700; }
 .settings-section .checkbox { color: #3c5147; }
-.settings-sources { padding: .55rem .8rem .75rem; }
+.settings-sources { padding: .7rem .8rem .75rem; }
+.library-name-field { padding: 0 .05rem; }
+.source-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: .45rem;
+}
+.source-choice {
+  min-height: 42px;
+  padding: .45rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.source-choice:has(input:checked) { background: #ecf4ee; border-color: #86a797; }
+.source-choice input { flex: 0 0 auto; }
+.settings-disclosure {
+  padding: .7rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.settings-disclosure > summary { cursor: pointer; font-weight: 650; }
+.settings-disclosure > summary span { font-weight: 400; }
+.settings-disclosure[open] > summary { margin-bottom: .65rem; }
+.settings-sources > .settings-disclosure { margin-top: .55rem; padding: .45rem 0 0; border: 0; }
+#editor-search-state, #editor-browser > p { margin-top: .6rem; }
+#run-text-status { margin-top: .35rem; }
 
 fieldset {
   min-width: 0;

@@ -208,7 +208,7 @@ function renderNavigation() {
 
 function updateExportLinks() {
   if (!state.id) return;
-  const filter = byId("full-text-only").checked ? "?full_text=1" : "";
+  const filter = state.scope === "full_text" ? "?full_text=1" : "";
   byId("export-md").href = libraryPath(state.id) + "/export.md" + filter;
   byId("export-jsonl").href = libraryPath(state.id) + "/export.jsonl" + filter;
 }
@@ -226,7 +226,10 @@ function websiteLinks(library, lookup, value) {
     const type = state.sourceTypes.find((type) => type.kind === source.kind);
     if (!type || type.lookup !== lookup || !value) continue;
     const template = source.url || type.template;
-    const href = safeUrl(template.replace("{query}", encodeURIComponent(value)));
+    const pathTemplate = template.split(/[?#]/, 1)[0].includes("{query}");
+    const encoded = encodeURIComponent(value);
+    const href = safeUrl(template.replace("{query}", lookup === "doi" && pathTemplate
+      ? encoded.replace("%2F", "/") : encoded));
     if (!href) continue;
     const link = make("a", "", type.label + " ↗");
     link.href = href;
@@ -267,12 +270,14 @@ function renderLibrary() {
   }
   byId("library-name").textContent = library.name;
   const sources = [...new Set(library.sources.map((source) => sourceLabel(source.kind)))];
-  const frequency = library.enabled ? "каждые " + library.interval_hours + " ч" : "ручной запуск";
-  byId("library-summary").textContent = sources.length ? sources.join(", ") + " · " + frequency
+  const canSearch = Boolean(sources.length && library.keywords.length);
+  const schedule = !library.keywords.length ? "Автосбор ждёт поисковые фразы" :
+    library.enabled ? "Автосбор" : "Поиск по кнопке";
+  byId("library-summary").textContent = sources.length ? sources.join(", ") + " · " + schedule
     : library.browser_sources?.length ? "Ручной поиск на сайтах · импорт по ссылке или из файла"
     : "Пополнение по ссылке или из файла";
-  byId("run-library").hidden = !sources.length;
-  document.querySelector(".run-strip").hidden = !sources.length;
+  byId("run-library").hidden = !canSearch;
+  document.querySelector(".run-strip").hidden = !canSearch && !library.last_status;
   byId("keywords").replaceChildren(...library.keywords.map((word) => make("span", "tag", word)));
   for (const [id, count] of [
     ["stat-articles", library.article_count],
@@ -287,9 +292,15 @@ function renderLibrary() {
   const runStatus = byId("run-status");
   runStatus.className = runClass(status);
   runStatus.textContent = runNames[status] || status || "Запусков ещё не было";
-  byId("run-meta").textContent = library.last_run_at ? "Последний запуск " + timestamp(library.last_run_at) : "";
+  const active = status === "queued" || status === "running";
+  const last = library.last_run_at ? (active ? "Запущено " : "Последний запуск ") + timestamp(library.last_run_at) : "";
+  const next = !active && library.next_search_at ? "Следующий поиск " + timestamp(library.next_search_at) : "";
+  byId("run-meta").textContent = [last, next].filter(Boolean).join(" · ");
+  const noFiles = library.no_pdf_count && !library.full_text_count;
+  show(byId("run-text-status"), noFiles ? (active && library.download_open_access
+    ? "Карточки уже в каталоге. Поиск открытых PDF идёт параллельно."
+    : "Для извлечения текста нужен PDF. Ход проверки копий виден в разделе «Без полного текста».") : "", "secondary");
   byId("run-library").disabled = status === "queued" || status === "running";
-  updateExportLinks();
 }
 
 function selectLibrary(id) {
@@ -476,6 +487,68 @@ function refreshLibraries() {
   return state.refresh;
 }
 
+function editorSources() {
+  return [...byId("editor-sources").querySelectorAll("[data-kind]")];
+}
+
+function updateEditor() {
+  const form = byId("library-form");
+  const kinds = new Set(editorSources().map((select) => select.value));
+  for (const box of form.querySelectorAll("[data-source-choice]")) box.checked = kinds.has(box.value);
+  const fields = form.elements;
+  const count = lines(fields.keywords).length;
+  const automatic = state.sourceTypes.filter((type) => type.mode !== "browser" && kinds.has(type.kind));
+  const hasAutomatic = automatic.length > 0;
+  byId("editor-source-summary").textContent = hasAutomatic
+    ? "· " + automatic.map((type) => type.label).join(", ") : "· автосбор выключен";
+  const period = fields.all_history.checked ? "весь архив" : "последние " + fields.lookback_days.value + " дн.";
+  const schedule = fields.enabled.checked ? "пауза " + fields.interval_hours.value + " ч" : "по кнопке «Искать сейчас»";
+  byId("editor-query-count").textContent = count ? "· " + count : "";
+  byId("editor-schedule-summary").textContent = "· " + period + " · " + schedule;
+  byId("editor-search-state").textContent = !hasAutomatic ? "Выбери источник для автосбора." :
+    !count ? "Автосбор ждёт поисковые фразы." :
+    fields.enabled.checked ? "После сохранения поиск запустится автоматически." : "Запуск по кнопке «Искать сейчас».";
+  byId("save-library").textContent = hasAutomatic && count && fields.enabled.checked
+    ? "Сохранить и запустить" : "Сохранить";
+}
+
+function renderSourceChoices() {
+  const primary = ["ieee", "microwave", "openalex", "arxiv"];
+  const other = byId("editor-other-sources");
+  const browser = byId("editor-browser-sources");
+  const starters = byId("editor-primary-sources");
+  for (const group of [starters, other, browser]) group.replaceChildren();
+  const specs = [...state.sourceTypes].sort((a, b) => {
+    const rank = (kind) => primary.includes(kind) ? primary.indexOf(kind) : primary.length;
+    return rank(a.kind) - rank(b.kind);
+  });
+  for (const type of specs) {
+    const input = make("input");
+    input.type = "checkbox";
+    input.value = type.kind;
+    input.dataset.sourceChoice = "";
+    const label = make("label", "checkbox source-choice");
+    label.append(input, make("span", "", type.label));
+    if (type.description) label.title = type.description;
+    const group = type.mode === "browser" ? browser : primary.includes(type.kind) ? starters : other;
+    group.append(label);
+    input.addEventListener("change", () => {
+      if (input.checked) {
+        const select = newSource({kind: type.kind});
+        if (type.fields.some((field) => field.required)) {
+          byId("editor-parameters").open = true;
+          select.closest(".source-row").querySelector("input:required")?.focus();
+        }
+      } else {
+        for (const select of editorSources()) {
+          if (select.value === type.kind) select.closest(".source-row").remove();
+        }
+      }
+      updateEditor();
+    });
+  }
+}
+
 function newSource(source) {
   const container = byId("editor-sources");
   const row = make("div", "source-row");
@@ -506,6 +579,7 @@ function newSource(source) {
     const target = row.nextElementSibling || row.previousElementSibling;
     row.remove();
     (target?.querySelector("select") || byId("add-source")).focus();
+    updateEditor();
   });
 
   function renderFields(values = {}) {
@@ -527,7 +601,10 @@ function newSource(source) {
     fields.hidden = !fields.childElementCount;
   }
 
-  select.addEventListener("change", () => renderFields());
+  select.addEventListener("change", () => {
+    renderFields();
+    updateEditor();
+  });
   renderFields(source);
   row.append(kindField, fields, remove, description);
   container.append(row);
@@ -557,10 +634,17 @@ async function showEditor(library) {
   fields.enabled.checked = library?.enabled ?? true;
   fields.download_open_access.checked = library?.download_open_access ?? true;
   byId("editor-sources").replaceChildren();
-  const defaults = state.sourceTypes.filter((type) =>
-    type.mode === "search" && type.fields.every((field) => !field.required)).slice(0, 2);
-  const configured = library ? [...library.sources, ...(library.browser_sources || [])] : defaults;
+  const configured = library ? [...library.sources, ...(library.browser_sources || [])] :
+    state.sourceTypes.filter((type) => ["ieee", "openalex"].includes(type.kind));
   for (const source of configured) newSource(source);
+  byId("editor-query").open = true;
+  byId("editor-source-settings").open = false;
+  byId("editor-schedule").open = false;
+  byId("editor-browser").open = false;
+  byId("editor-parameters").open = false;
+  renderSourceChoices();
+  updateEditor();
+  byId("editor-other").open = Boolean(byId("editor-other-sources").querySelector(":checked"));
   show(byId("editor-error"), "");
   modal("library-dialog");
   fields.name.focus();
@@ -586,9 +670,7 @@ async function saveLibrary(event) {
     keywords,
     exclude: lines(fields.exclude),
     match: fields.match.value,
-    // Without phrases there is nothing to search: the library is filled by hand and keeps no sources.
-    sources: keywords.length ? sources : sources.filter((source) =>
-      state.sourceTypes.find((type) => type.kind === source.kind)?.lookup === "doi"),
+    sources,
     lookback_days: fields.all_history.checked ? 0 : Number(fields.lookback_days.value),
     interval_hours: Number(fields.interval_hours.value),
     enabled: fields.enabled.checked,
@@ -666,8 +748,8 @@ async function loadRuns() {
       header.append(make("span", runClass(run.status), runNames[run.status] || run.status),
         make("span", "secondary", timestamp(run.started_at)));
       item.append(header, make("p", "run-stats",
-        "Найдено " + (run.found ?? 0) + " · Добавлено " + (run.added ?? 0) +
-        " · Скачано " + (run.downloaded ?? 0)));
+        "Карточек найдено " + (run.found ?? 0) + " · Добавлено " + (run.added ?? 0) +
+        " · PDF скачано за запуск " + (run.downloaded ?? 0)));
       if (run.errors?.length) {
         const details = make("details");
         details.dataset.runId = String(run.id);
@@ -833,9 +915,21 @@ byId("libraries").addEventListener("click", (event) => {
 byId("new-library").addEventListener("click", () => showEditor());
 byId("welcome-create").addEventListener("click", () => showEditor());
 byId("edit-library").addEventListener("click", () => showEditor(selected()));
-byId("add-source").addEventListener("click", () => newSource().focus());
+byId("add-source").addEventListener("click", () => {
+  newSource().focus();
+  updateEditor();
+});
 const libraryForm = byId("library-form");
 libraryForm.addEventListener("submit", saveLibrary);
+libraryForm.addEventListener("input", (event) => {
+  if (event.target.name) updateEditor();
+});
+libraryForm.addEventListener("invalid", (event) => {
+  const disclosure = event.target.closest("details");
+  for (let section = disclosure; section; section = section.parentElement.closest("details")) {
+    section.open = true;
+  }
+}, true);
 libraryForm.elements.all_history.addEventListener("change", (event) => {
   libraryForm.elements.lookback_days.disabled = event.target.checked;
 });
@@ -893,7 +987,9 @@ byId("add-folder").addEventListener("click", () => byId("upload-folder").click()
 for (const id of ["upload-files", "upload-folder"]) {
   byId(id).addEventListener("change", (event) => void uploadFiles(event.target));
 }
-byId("full-text-only").addEventListener("change", updateExportLinks);
+byId("full-text-only").addEventListener("change", (event) => {
+  selectScope(event.target.checked ? "full_text" : "all");
+});
 byId("show-runs").addEventListener("click", () => {
   const list = byId("runs");
   list.dataset.signature = "";
@@ -975,6 +1071,8 @@ function applyDefaultScope() {
 }
 
 function updateScopeControls(library) {
+  byId("full-text-only").checked = state.scope === "full_text";
+  updateExportLinks();
   const counts = {
     all: library?.article_count, full_text: library?.full_text_count, metadata_only: library?.metadata_only_count,
     pdf: library?.pdf_count, no_pdf: library?.no_pdf_count, parse_pending: library?.parse_waiting,
