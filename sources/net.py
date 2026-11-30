@@ -43,6 +43,7 @@ _CHROME_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 _CLIENT_PROFILES: dict[str, tuple[str, float, float]] = {
     "ieeexplore.ieee.org": (_CHROME_UA, 120.0, 300.0),
     "ieeexploreapi.ieee.org": (_CHROME_UA, 120.0, 300.0),
+    "xplorestaging.ieee.org": (_CHROME_UA, 120.0, 300.0),
     "sci-hub.ru": (_CHROME_UA, 8.0, 15.0),
     "sci-hub.se": (_CHROME_UA, 8.0, 15.0),
     "sci-hub.st": (_CHROME_UA, 8.0, 15.0),
