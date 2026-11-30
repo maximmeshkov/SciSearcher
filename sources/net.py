@@ -5,8 +5,10 @@ from __future__ import annotations
 import gzip
 import http.client
 import ipaddress
+import random
 import socket
 import ssl
+import threading
 import time
 import zlib
 from io import BytesIO
@@ -32,6 +34,35 @@ def retry_metadata(request, *args, **kwargs):
 
 _TLS = ssl.create_default_context()
 _REDIRECTS = {301, 302, 303, 307, 308}
+
+# Hosts that dislike fast automated clients get a human-like pace and browser identity.
+_IEEE_PACE = (120.0, 300.0)          # ieeexplore.ieee.org: a few minutes between requests
+_SCIHUB_PACE = (8.0, 15.0)           # sci-hub mirrors: about a dozen seconds
+_BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+_pace_lock = threading.Lock()
+_last_request_start: dict[str, float] = {}
+
+
+def _human_host(host: str) -> bool:
+    if host in ("ieeexplore.ieee.org", "ieeexploreapi.ieee.org"):
+        return True
+    return any(host == mirror or host.endswith("." + mirror)
+               for mirror in ("sci-hub.ru", "sci-hub.se", "sci-hub.st", "sci-hub.la"))
+
+
+def _pace(host: str):
+    """Reserve a slot so requests to one human-paced host stay spaced apart."""
+    if not _human_host(host):
+        return
+    minimum, maximum = _IEEE_PACE if host.startswith("ieeexplore") else _SCIHUB_PACE
+    with _pace_lock:
+        last = _last_request_start.get(host)
+        delay = 0.0 if last is None else random.uniform(minimum, maximum) - (time.monotonic() - last)
+        _last_request_start[host] = time.monotonic() + max(delay, 0.0)
+    if delay > 0:
+        time.sleep(delay)
 
 
 def _public_address(address: str) -> bool:
@@ -84,6 +115,7 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
         if parts.port not in (None, port):
             raise ValueError("Разрешены стандартные порты HTTP и HTTPS")
 
+        _pace(host)
         connection = http.client.HTTPConnection(host, port, timeout=10)
         raw_socket = None
         try:
@@ -93,10 +125,14 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
             if parts.query:
                 target += "?" + parts.query
             target = quote(target, safe="/%:+?=&!$'()*,;@[]~")
+            human = _human_host(host)
             headers = {
                 "Accept": accept, "Accept-Encoding": "identity",
-                "User-Agent": "SciSearcher/1.0 (+https://github.com/maximmeshkov/SciSearcher)", "Connection": "close",
+                "User-Agent": _BROWSER_UA if human else "SciSearcher/1.0 (+https://github.com/maximmeshkov/SciSearcher)",
+                "Connection": "close",
             }
+            if human:
+                headers["Accept-Language"] = "en-US,en;q=0.9"
             if api_key:
                 headers["x-api-key"] = api_key
             connection.request("GET", target, headers=headers)

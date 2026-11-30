@@ -26,7 +26,7 @@ _BUILTIN_MODULES = (
     "ieee",
     "arxiv", "pubmed", "semantic_scholar", "cyberleninka",
     "microwave", "circuit_analysis", "rf_circuit",
-    "ieeexplore", "google_scholar", "researchgate", "libgen", "sci_hub", "focus_microwaves",
+    "ieeexplore", "google_scholar", "researchgate", "libgen", "focus_microwaves", "sci_hub",
 )
 
 
