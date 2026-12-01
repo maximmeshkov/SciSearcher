@@ -97,6 +97,7 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
     """Read a public HTTP(S) response with bounded size and redirect checks."""
     if limit < 1:
         raise ValueError("Ограничение размера должно быть положительным")
+    session_cookies: dict[str, dict[str, str]] = {}
     for _ in range(6):
         if not url or any(ord(char) <= 32 or ord(char) == 127 for char in url):
             raise ValueError("Некорректный URL")
@@ -135,12 +136,24 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
                 "User-Agent": user_agent or "SciSearcher/1.0 (+https://github.com/maximmeshkov/SciSearcher)",
                 "Connection": "close",
             }
+            if session_cookies.get(host):
+                headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in session_cookies[host].items())
             if user_agent:
                 headers["Accept-Language"] = "en-US,en;q=0.9"
             if api_key:
                 headers["x-api-key"] = api_key
             connection.request("GET", target, headers=headers)
             with connection.getresponse() as response:
+                try:
+                    cookie_headers = list(response.getheaders())
+                except Exception:
+                    cookie_headers = []
+                for name, value in cookie_headers:
+                    if isinstance(name, str) and name.lower() == "set-cookie":
+                        pair = value.split(";")[0]
+                        if "=" in pair:
+                            cookie_name, cookie_value = pair.split("=", 1)
+                            session_cookies.setdefault(host, {})[cookie_name.strip()] = cookie_value.strip()
                 if response.status in _REDIRECTS:
                     location = response.getheader("Location")
                     if not location:

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import date
+from urllib.parse import urlsplit
 
 from . import crossref
-from .common import ISSN_FIELD, fetch_json, issn_filter, record
+from .common import ISSN_FIELD, fetch_json, issn_filter, normalize_doi, record, web_url
 from .types import Candidate, Getter, SourceSpec
 
 
@@ -94,3 +96,23 @@ def pages(source: dict, keyword: str, since: date, limit: int, get: Getter):
 
 def search(source: dict, keyword: str, since: date, limit: int, get: Getter) -> list[Candidate]:
     return next(pages(source, keyword, since, limit, get), [])
+
+
+_ARTICLE_NUMBER = re.compile(r"(\d+)\.pdf\?arnumber=(\d+)", re.IGNORECASE)
+
+
+def resolve(doi, external_id, get):
+    """Yield the IEEE download endpoint for a DOI whose Crossref record points at an
+    ielx PDF link. The endpoint streams the full text for open copies and, through its
+    redirect chain, for subscription copies as well."""
+    if not doi:
+        return
+    item = crossref._by_doi(normalize_doi(doi), get)
+    if not item:
+        return
+    for link in item.get("link") or []:
+        url = web_url(link.get("URL"))
+        match = _ARTICLE_NUMBER.search(urlsplit(url).path + "?" + urlsplit(url).query)
+        if match and (number := match.group(2)):
+            endpoint = f"https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber={number}&ref="
+            yield endpoint, "", endpoint
