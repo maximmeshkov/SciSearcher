@@ -15,6 +15,7 @@ class Services:
     def __init__(self):
         self.collections = {}
         self.calls = []
+        self.sizes = {}
         self.auth = []
         self.answer = "Измерение выполнено на частоте 5,4 ГГц [1]."
         self.down = set()
@@ -29,12 +30,13 @@ class Services:
 
     def __call__(self, method, url, data=None, **kwargs):
         self.calls.append((url, data))
-        if url.endswith("/models"):
+        if url.endswith(("/models", "/embeddings")):
             self.auth.append(kwargs.get("headers", {}).get("Authorization"))
         if url.endswith("/embeddings"):
             if url in self.down:
                 raise HttpFailure(503, "offline")
-            return {"data": [{"index": i, "embedding": [1.0, 0.5]} for i in range(len(data["input"]))]}
+            vector = [1.0, 0.5, 0.25] if data["model"] == "embed-4b" else [1.0, 0.5]
+            return {"data": [{"index": i, "embedding": vector} for i in range(len(data["input"]))]}
         if url.endswith("/chat/completions"):
             if self.on_chat:
                 self.on_chat()
@@ -46,21 +48,24 @@ class Services:
         name, _, action = url.split("/collections/")[1].partition("/")
         if method == "PUT" and not action:
             self.collections[name] = {}
+            self.sizes[name] = data["vectors"]["size"]
             return {"result": True}
         if name not in self.collections:
             raise HttpFailure(404, "missing collection")
         points = self.collections[name]
         if method == "GET":
-            return {"result": {"config":{"params":{"vectors":{"distance":"Cosine","size":2}}}}}
+            return {"result": {"config":{"params":{"vectors":{"distance":"Cosine","size":self.sizes.get(name, 2)}}}}}
         if method == "DELETE":
             del self.collections[name]
         elif action.startswith("points/delete"):
             for key in [key for key, v in points.items() if self.matches(v, data["filter"])]:
                 del points[key]
         elif action == "points/query":
+            assert len(data["query"]) == self.sizes[name], (name, data)
             return {"result":{"points":[{**p,"score":0.96} for p in points.values()
                                       if self.matches(p, data["filter"])][:data["limit"]]}}
         elif method == "PUT":
+            assert all(len(p["vector"]) == self.sizes[name] for p in data["points"]), (name, data)
             points.update({p["id"]:p for p in data["points"]})
         else:
             raise AssertionError((method, url, data))
@@ -138,8 +143,8 @@ class RagTest(unittest.TestCase):
         self.assertEqual(self.rag.status(self.a)["pending"],1)
         self.assertEqual(self.rag.ask(self.a,"RF",model="chosen")["model"],"chosen")
         self.assertTrue(self.rag.index_once())
-        self.assertTrue(self.rag.index_once())
-        self.assertEqual(list(self.services.collections),[self.rag.collection("new")])
+        self.assertFalse(self.rag.index_once())
+        self.assertEqual(set(self.services.collections), {self.rag.collection("embed"), self.rag.collection("new")})
         with self.assertRaises(RagUnavailable):
             self.rag.ask(self.a,"RF",model="missing")
         self.assertEqual(self.rag.models(0), ["chat","embed"])
@@ -156,6 +161,81 @@ class RagTest(unittest.TestCase):
         past=len(self.services.calls)
         self.assertFalse(self.rag.index_once())
         self.assertFalse(any(u.endswith("/embeddings") for u,_ in self.services.calls[past:]))
+
+    def test_indexes_each_scheduled_model_and_searches_its_collection(self):
+        pc = dict(self.settings["profiles"][0], name="PC", start="08:00", end="20:00",
+                  timezone="UTC", api_key="pc-key")
+        h200 = dict(pc, name="H200", base_url="http://h200/v1", embedding_model="embed-4b",
+                    start="22:30", end="06:00", api_key="h200-key", priority=5)
+        self.settings.update(embedding_model="embed-4b", profiles=[pc, h200])
+        self.rag.save_settings(self.settings)
+        aid = self.add(self.a, "one", "source material")
+        day = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        for now, profile, size in ((day, pc, 2), (day.replace(hour=23), h200, 3)):
+            with self.subTest(profile=profile["name"]), patch(
+                "rag.in_window", side_effect=lambda p, at=None: in_window(p, now)
+            ):
+                self.services.calls.clear()
+                self.services.auth.clear()
+                self.assertTrue(self.rag.index_once())
+                self.assertFalse(self.rag.index_once())
+                self.assertEqual(self.rag.search(self.a, "question")[0]["article_id"], aid)
+                name = self.rag.collection(profile["embedding_model"])
+                self.assertEqual(self.services.sizes[name], size)
+                self.assertEqual(self.services.auth, ["Bearer " + profile["api_key"]] * 2)
+                self.assertEqual(
+                    [(url, data["model"]) for url, data in self.services.calls if url.endswith("/embeddings")],
+                    [(profile["base_url"] + "/embeddings", profile["embedding_model"])] * 2,
+                )
+                self.assertEqual([url for url, _ in self.services.calls if url.endswith("/points/query")],
+                                 [f"http://qdrant/collections/{name}/points/query"])
+        self.assertEqual(set(self.services.collections),
+                         {self.rag.collection(p["embedding_model"]) for p in (pc, h200)})
+        with patch("rag.in_window", side_effect=lambda p, at=None: in_window(p, day)):
+            self.assertEqual(self.rag.search(self.a, "day again")[0]["article_id"], aid)
+            self.assertEqual(self.rag.status(self.a)["indexed"], 1)
+
+    def test_unavailable_preferred_model_does_not_block_other_index(self):
+        h200 = dict(self.settings["profiles"][0], name="H200", base_url="http://h200/v1",
+                    embedding_model="embed-4b", priority=5)
+        self.settings.update(embedding_model="embed-4b", profiles=[h200, *self.settings["profiles"]])
+        self.rag.save_settings(self.settings)
+        self.services.down.add("http://h200/v1/embeddings")
+        aid = self.add(self.a, "one", "source material")
+        self.assertTrue(self.rag.index_once())
+        self.assertEqual(self.rag.search(self.a, "question")[0]["article_id"], aid)
+        self.assertTrue(self.services.collections[self.rag.collection("embed")])
+
+        self.services.down.clear()
+        self.rag.save_settings(self.settings)  # Reset retry delays as on a profile update.
+        self.assertTrue(self.rag.index_once())
+        self.services.calls.clear()
+        self.assertEqual(self.rag.search(self.a, "prefer H200")[0]["article_id"], aid)
+        self.assertIn(("http://h200/v1/embeddings", {"input": ["prefer H200"], "model": "embed-4b"}),
+                      self.services.calls)
+        self.services.down.add("http://h200/v1/embeddings")
+        self.services.calls.clear()
+        self.assertEqual(self.rag.search(self.a, "recover via PC")[0]["article_id"], aid)
+        self.assertEqual(
+            [data["model"] for url, data in self.services.calls if url.endswith("/embeddings")],
+            ["embed-4b", "embed"],
+        )
+
+    def test_indexing_alternates_models_without_a_global_preference(self):
+        pc = self.settings["profiles"][0]
+        h200 = dict(pc, base_url="http://h200/v1", embedding_model="embed-4b", priority=5)
+        self.settings.update(embedding_model="", profiles=[pc, h200])
+        self.rag.save_settings(self.settings)
+        self.add(self.a, "one", "first")
+        self.add(self.a, "two", "second")
+        for _ in range(4):
+            self.assertTrue(self.rag.index_once())
+        self.assertFalse(self.rag.index_once())
+        self.assertEqual(
+            [data["model"] for url, data in self.services.calls if url.endswith("/embeddings")],
+            ["embed-4b", "embed", "embed-4b", "embed"],
+        )
+        self.assertEqual(len(self.rag.search(self.a, "question")), 2)
 
     def test_source_change_during_generation_and_invalid_citations(self):
         aid = self.add(self.a,"doc","Evidence")
@@ -273,8 +353,11 @@ class RagTest(unittest.TestCase):
         self.settings["embedding_model"] = "missing-embedding"
         self.rag.save_settings(self.settings)
         status = self.rag.status(self.a)
-        self.assertEqual(status["state"], "waiting")
-        self.assertIn("missing-embedding", status["last_error"])
+        self.assertEqual(status["state"], "idle")
+        self.assertEqual(status["embedding_model"], "embed")
+        self.add(self.a, "after-change", "another source")
+        self.assertTrue(self.rag.index_once())
+        self.assertEqual(len(self.rag.search(self.a, "RF")), 2)
 
     def test_per_profile_api_key_sent_only_for_its_server(self):
         p = self.settings["profiles"][0]

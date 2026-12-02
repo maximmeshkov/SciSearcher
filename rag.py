@@ -200,7 +200,6 @@ class Rag:
             self._trusted_qdrant = ""
         self._default_qdrant = self._trusted_qdrant if qdrant_url is None else qdrant_address(qdrant_url)
         self._lock = threading.Lock()
-        self._configuration = threading.Lock()
         self._slots = threading.Condition(self._lock)
         self._cooldown = {}
         self._active = {}
@@ -209,6 +208,7 @@ class Rag:
         self._verified = {}
         self._worker = threading.Lock()
         self._running = False
+        self._last_indexed_model = None
         self.last_error = ""
         self._wake = threading.Event()
         with catalog.connection() as db:
@@ -232,7 +232,7 @@ class Rag:
         if isinstance(data, dict) and "qdrant_url" not in data:
             data = dict(data, qdrant_url=self.settings()["qdrant_url"])
         settings = clean_settings(data)
-        with self._configuration, self.catalog.connection(write=True) as db:
+        with self.catalog.connection(write=True) as db:
             db.execute("INSERT OR REPLACE INTO catalog_metadata VALUES ('rag_settings',?)", (json.dumps(settings),))
             db.execute("UPDATE rag_index SET retry_at=0 WHERE retry_at<>0 AND instr(collection,?)=1",
                        (self._prefix(settings["qdrant_url"]),))
@@ -315,7 +315,16 @@ class Rag:
             db.execute("INSERT OR REPLACE INTO rag_collections VALUES (?,?,?)", (name, model, size))
         self._verified[name] = time.monotonic() + 60
 
-    def _model(self, settings, role, model, route, payload, decode, *, strict=True, background=False):
+    @staticmethod
+    def _embedding_models(settings, *, active_only=False):
+        now = datetime.now(timezone.utc)
+        profiles = sorted(settings["profiles"], key=lambda p: p["priority"])
+        return list(dict.fromkeys(p["embedding_model"] for p in profiles
+                                  if p["enabled"] and p["embedding_model"] and
+                                  (not active_only or in_window(p, now))))
+
+    def _model(self, settings, role, model, route, payload, decode, *, strict=True,
+               background=False, wait_for_slot=True):
         key = role + "_model"
         enabled = [p for p in settings["profiles"] if p["enabled"]]
         candidates = [p for p in enabled if p[key] and (not strict or p[key] == model) and in_window(p)]
@@ -350,7 +359,7 @@ class Rag:
                 if max(self._cooldown.get(service, 0), self._cooldown.get(url, 0)) > time.monotonic():
                     errors.append(p["name"] + ": ожидание повторной попытки")
                     continue
-                if not available(p) and not background and index == len(candidates)-1:
+                if not available(p) and not background and wait_for_slot and index == len(candidates)-1:
                     # Interactive requests get the next available slot after the current background batch.
                     self._waiters[url] = self._waiters.get(url, 0) + 1
                     try:
@@ -397,7 +406,7 @@ class Rag:
                     self._slots.notify_all()
         raise RagUnavailable(" / ".join(errors) or f"Нет активного профиля {role} для модели и текущего окна.")
 
-    def _embed(self, settings, model, texts, *, background=False):
+    def _embed(self, settings, model, texts, *, background=False, wait_for_slot=True):
         def decode(result):
             rows = sorted(result["data"], key=lambda item: item["index"])
             vecs = [r["embedding"] for r in rows]
@@ -405,7 +414,8 @@ class Rag:
                     or len({len(v) for v in vecs}) != 1):
                 raise ValueError("invalid embeddings")
             return vecs
-        return self._model(settings, "embedding", model, "embeddings", {"input": texts}, decode, background=background)[0]
+        return self._model(settings, "embedding", model, "embeddings", {"input": texts}, decode,
+                           background=background, wait_for_slot=wait_for_slot)[0]
 
     def _purge_hidden(self, prefix):
         with self.catalog.connection() as db:
@@ -430,8 +440,7 @@ class Rag:
         try:
             self._running = True
             worked = self._index_once()
-            if worked:
-                self.last_error = ""
+            self.last_error = ""
             return worked
         except RagUnavailable as error:
             self.last_error = str(error)
@@ -445,12 +454,31 @@ class Rag:
         endpoint = settings["qdrant_url"]
         if not endpoint:
             return False
-        if self._purge_hidden(self._prefix(endpoint)):
-            return True
-        model = settings["embedding_model"]
-        if not model:
-            return False
-        name = self.collection(model, endpoint)
+        error = None
+        try:
+            if self._purge_hidden(self._prefix(endpoint)):
+                return True
+        except RagUnavailable as exc:
+            error = exc
+        models = self._embedding_models(settings, active_only=True)
+        if self._last_indexed_model in models:
+            next_index = models.index(self._last_indexed_model) + 1
+            models = models[next_index:] + models[:next_index]
+        for model in models:
+            if self.settings() != settings:
+                return False
+            try:
+                if self._index_model(settings, model):
+                    self._last_indexed_model = model
+                    return True
+            except RagUnavailable as exc:
+                error = error or exc
+        if error:
+            raise error
+        return False
+
+    def _index_model(self, settings, model):
+        name = self.collection(model, settings["qdrant_url"])
         with self.catalog.connection() as db:
             known = db.execute("SELECT 1 FROM rag_collections WHERE name=?", (name,)).fetchone()
         if known:
@@ -462,7 +490,7 @@ class Rag:
                   AND coalesce(i.retry_at,0)<=? ORDER BY coalesce(i.retry_at,0),d.article_id LIMIT 1""",
                              (name, int(time.time()))).fetchone()
         if not doc:
-            return self._finish_build(name, self._prefix(endpoint))
+            return False
         if not known:
             # When a new external server is offline, leave the model PC idle as well.
             try:
@@ -515,29 +543,6 @@ class Rag:
             db.execute("DELETE FROM rag_progress WHERE collection=? AND article_id=?", (name, article_id))
         return True
 
-    def _finish_build(self, name, prefix):
-        with self.catalog.connection() as db:
-            pending = db.execute("""SELECT 1 FROM rag_documents d LEFT JOIN rag_index i ON
-                i.collection=? AND i.article_id=d.article_id WHERE i.revision IS NULL OR d.revision<>i.revision
-                OR d.scope<>i.scope LIMIT 1""", (name,)).fetchone()
-            older = db.execute("SELECT name FROM rag_collections WHERE name<>? AND instr(name,?)=1 ORDER BY rowid LIMIT 1",
-                               (name, prefix)).fetchone()
-        if pending or not older:
-            return False
-        # Retire only a collection previously created for this catalog. User-managed collections are untouched.
-        with self._configuration:
-            if self.collection(self.settings()["embedding_model"]) != name:
-                return False
-            try:
-                self._q("DELETE", older[0])
-            except HttpFailure as e:
-                if e.status != 404:
-                    raise
-            with self.catalog.connection(write=True) as db:
-                db.execute("DELETE FROM rag_index WHERE collection=?", (older[0],))
-                db.execute("DELETE FROM rag_collections WHERE name=?", (older[0],))
-        return True
-
     def run(self, stop_event):
         while not stop_event.is_set():
             try:
@@ -552,7 +557,11 @@ class Rag:
 
     def status(self, library_id=None):
         settings = self.settings()
-        model = settings["embedding_model"]
+        models = self._embedding_models(settings)
+        preferred = settings["embedding_model"]
+        active = self._embedding_models(settings, active_only=True)
+        candidates = active or models
+        model = preferred if preferred in candidates else next(iter(candidates), "")
         endpoint = settings["qdrant_url"]
         name = self.collection(model, endpoint)
         scope = " WHERE EXISTS(SELECT 1 FROM visible_memberships v WHERE v.article_id=d.article_id AND v.library_id=?)" if library_id is not None else ""
@@ -563,12 +572,14 @@ class Rag:
                 FROM rag_documents d LEFT JOIN rag_index i ON i.article_id=d.article_id AND i.collection=?""" + scope,
                 (name, library_id) if library_id is not None else (name,)).fetchone()
         problem = self.last_error
-        if endpoint and model and not any(p["enabled"] and p["embedding_model"] == model for p in settings["profiles"]):
-            problem = f"Ни один включённый профиль не настроен на модель эмбеддингов «{model}»."
-        state = ("unconfigured" if not endpoint or not model else "waiting" if problem else
+        if not models:
+            problem = "Укажите модель эмбеддингов в профиле включённого сервера."
+        elif full > indexed and not active:
+            problem = problem or "Сейчас ни один профиль эмбеддингов не работает по расписанию."
+        state = ("unconfigured" if not endpoint or not models else "waiting" if problem else
                  "indexing" if self._running or full > indexed else "idle")
         return {"state": state, "full_text": full, "indexed": indexed, "pending": full-indexed,
-                "qdrant_url":endpoint, "chunks": points, "collection": name if endpoint else "", "embedding_model": model,
+                "qdrant_url":endpoint, "chunks": points, "collection": name if endpoint and model else "", "embedding_model": model,
                 "last_error": problem if endpoint else "Укажите адрес внешнего Qdrant в настройках RAG."}
 
     def _visible(self, db, library_id, article_id):
@@ -587,8 +598,8 @@ class Rag:
                 "page_image_url": f"/api/articles/{aid}/pages/{page}.png" if PDF_RENDERER and url and page else "",
                 "revision": article["revision"]}
 
-    def _search(self, settings, library_id, query, limit, name, model):
-        vector = self._embed(settings, model, [query])[0]
+    def _search(self, settings, library_id, query, limit, name, model, *, wait_for_slot):
+        vector = self._embed(settings, model, [query], wait_for_slot=wait_for_slot)[0]
         found = self._q("POST", name, "/points/query", {"query": vector, "limit": min(limit*5, 100),
                         "filter": {"must": [match("library_ids", library_id)]}, "with_payload": True})["result"]["points"]
         sources = []
@@ -614,38 +625,43 @@ class Rag:
         if type(limit) is not int or not 1 <= limit <= 12:
             raise ValueError("Количество фрагментов должно быть от 1 до 12.")
         settings = self.settings()
-        model = settings["embedding_model"]
         endpoint = settings["qdrant_url"]
         if not endpoint:
             raise RagUnavailable("Укажите адрес внешнего Qdrant в настройках RAG.")
-        if not model:
-            raise RagUnavailable("Выберите модель эмбеддингов в настройках RAG.")
-        name = self.collection(model, endpoint)
+        if not self._embedding_models(settings):
+            raise RagUnavailable("Укажите модель эмбеддингов в профиле включённого сервера.")
+        active = self._embedding_models(settings, active_only=True)
         with self.catalog.connection() as db:
-            options = db.execute("""SELECT c.name,c.model FROM rag_collections c
-                WHERE instr(c.name,?)=1 AND EXISTS(SELECT 1 FROM rag_index i JOIN visible_memberships m ON m.article_id=i.article_id
-                    WHERE i.collection=c.name AND i.points>0 AND m.library_id=?)
-                ORDER BY (c.name=?) DESC,c.rowid DESC""", (self._prefix(endpoint),library_id,name)).fetchall()
-        if not options:
+            indexed = {row["name"]: row["coverage"] for row in db.execute("""
+                SELECT i.collection AS name, sum(i.revision=r.revision AND
+                    instr(',' || i.scope || ',', ',' || m.library_id || ',')>0) AS coverage
+                FROM rag_index i JOIN visible_memberships m ON m.article_id=i.article_id
+                JOIN rag_revision r ON r.article_id=i.article_id
+                WHERE instr(i.collection,?)=1 AND i.points>0 AND m.library_id=?
+                GROUP BY i.collection""", (self._prefix(endpoint), library_id))}
+        if not indexed:
             if self.status(library_id)["pending"]:
                 raise RagUnavailable("Полные тексты ожидают индексации.")
             return []
+        options = [(model, self.collection(model, endpoint)) for model in active]
+        options = [(model, name) for model, name in options if name in indexed]
+        if not options:
+            raise RagUnavailable("Сейчас нет активного профиля с готовым индексом для этой библиотеки.")
+        # Prefer the index that covers more current documents while a collection catches up.
+        preferred = settings["embedding_model"]
+        options.sort(key=lambda option: (-indexed[option[1]], option[0] != preferred))
         error = None
-        preferred_hits = []
-        for collection, embedding in options:
+        searched = False
+        for position, (model, name) in enumerate(options):
             try:
-                found = self._search(settings, library_id, query.strip(), limit, collection, embedding)
-                if collection == name:
-                    preferred_hits = found
-                    if len(options) == 1 or not self.status(library_id)["pending"]:
-                        return found
-                elif found:
+                found = self._search(settings, library_id, query.strip(), limit, name, model,
+                                     wait_for_slot=position == len(options) - 1)
+                if found:
                     return found
-            except RagUnavailable as e:
-                error = e
-        if preferred_hits:
-            return preferred_hits
-        if error:
+                searched = True
+            except RagUnavailable as exc:
+                error = error or exc
+        if not searched and error:
             raise error
         return []
 

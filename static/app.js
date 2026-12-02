@@ -1439,7 +1439,7 @@ function refreshModelSuggestions() {
     populateModelSelect(byId(role + "-choices"), [...names]);
     const preferred = byId(role + "-model").value.trim();
     if (preferred && !names.has(preferred)) notes.push(role === "embedding"
-      ? "Для модели индекса «" + preferred + "» нет включённого профиля. Новые тексты будут ждать."
+      ? "Для предпочтительной модели эмбеддингов «" + preferred + "» нет включённого профиля. Поиск использует другие доступные модели."
       : "Для модели ответа «" + preferred + "» нет включённого профиля. Ответ может дать другая доступная модель.");
   }
   show(byId("model-routing-note"), notes.join(" "), "secondary");
