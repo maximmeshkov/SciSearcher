@@ -189,6 +189,37 @@ class WorkflowTest(unittest.TestCase):
         self.wait_for_run(library)
         self.assertEqual(self.downloads, [COPY])
 
+    def test_unscheduled_run_downloads_existing_pdf_before_search_finishes(self):
+        received_page = threading.Event()
+        finish_search = threading.Event()
+        paper = {"title": "Load-pull RF experiment", "doi": SAMPLE_DOI,
+                 "pdf_url": COPY, "license": "cc-by"}
+        library = self.add_library("RF", ["load-pull"], [{"kind": "openalex"}], enabled=False)
+        self.catalog.add_article(library, standardized(paper, {"kind": "openalex"}))
+
+        def search(*_):
+            yield [paper]  # The backlog record already exists: no new membership is added.
+            received_page.set()
+            if not finish_search.wait(8):
+                raise TimeoutError("The test did not release the search.")
+
+        self.indexer.search = search
+        try:
+            self.request(f"/api/libraries/{library}/run", "POST", expected=202)
+            self.assertTrue(received_page.wait(4))
+            self.assertTrue(self.indexer.discovery.run_once(),
+                            "A manual run must download its backlog before the search finishes.")
+            article, = self.request(f"/api/libraries/{library}/articles")["items"]
+            self.assertEqual((article["content_kind"], article["local_pdf"]), ("full_text", True))
+            run, = self.request(f"/api/libraries/{library}/runs")
+            self.assertEqual((run["status"], run["added"], run["downloaded"]), ("running", 0, 1))
+            saved, = self.request("/api/libraries")
+            self.assertFalse(saved["enabled"], "Downloading must not enable scheduled searches.")
+        finally:
+            finish_search.set()
+        self.wait_for_run(library)
+        self.assertEqual(self.downloads, [COPY])
+
     def test_mcp_starts_collection_without_browser_and_reports_pdf(self):
         def rpc(method, **params):
             return self.request("/mcp", "POST", dict(jsonrpc="2.0", id=7, method=method, params=params))

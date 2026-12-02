@@ -74,7 +74,9 @@ class Discovery:
                          ELSE COALESCE(d.next_try,0)<=? END
                 AND EXISTS (SELECT 1 FROM visible_memberships m JOIN libraries l ON l.id=m.library_id
                     WHERE m.article_id=a.id AND (d.requested_by=m.library_id OR
-                    (l.enabled AND json_extract(l.config,'$.download_open_access') AND
+                    ((l.enabled OR EXISTS (SELECT 1 FROM runs r
+                        WHERE r.library_id=l.id AND r.status='running'))
+                     AND json_extract(l.config,'$.download_open_access') AND
                      a.download_status IN ('pending','unavailable','failed'))))
                 ORDER BY (d.requested_by IS NULL), (a.download_status<>'pending'),
                     COALESCE(d.next_try,0), a.id LIMIT 1""", (now(), int(time.time()))).fetchone()

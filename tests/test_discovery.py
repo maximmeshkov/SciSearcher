@@ -68,6 +68,26 @@ class DiscoveryQueueTest(unittest.TestCase):
                 self.assertEqual(indexer.discovery.run_once(), not repeat)
         self.assertEqual(indexer.discovery.status(self.library)["no_copy"], 1)
 
+    def test_manual_search_wakes_download_worker_at_start_and_on_new_records(self):
+        self.catalog.save_library(library_config({
+            "name": "Load-pull", "keywords": ["load-pull"], "sources": [{"kind": "crossref"}],
+            "enabled": False,
+        }), self.library)
+        self.add("backlog")
+        notifications = []
+
+        def search(*_):
+            notifications.append(self.queue.wake.is_set())
+            self.queue.wake.clear()  # The worker may consume its initial notification.
+            yield [{"title": "Load-pull new record", "doi": "10.1234/notification"}]
+            notifications.append(self.queue.wake.is_set())
+
+        self.indexer.search = search
+        self.catalog.queue(self.library)
+        self.assertTrue(self.indexer.run_next())
+        self.assertEqual(notifications, [True, True])
+        self.assertFalse(self.catalog.libraries(self.library)[0]["enabled"])
+
     def test_local_pdf_awaiting_mineru_is_not_downloaded_again(self):
         paper = self.add("ready")
         self.indexer.parser = Mock()

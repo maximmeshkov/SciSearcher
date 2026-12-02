@@ -345,6 +345,8 @@ class Indexer:
         status = "error"
         try:
             cfg = self.catalog.libraries(run["library_id"])[0]
+            if cfg["download_open_access"]:
+                self.discovery.wake.set()
             matches = matcher(cfg)
             days = cfg["lookback_days"]
             since = date.today() - timedelta(days=days) if days else date.min
@@ -406,7 +408,7 @@ class Indexer:
                                     continue
                                 found.add(article_id)
                                 added += new_membership
-                                if new_membership and cfg["enabled"] and cfg["download_open_access"]:
+                                if new_membership and cfg["download_open_access"]:
                                     self.discovery.wake.set()
                         progress["page"] += 1
                         progress["since"] = now()
