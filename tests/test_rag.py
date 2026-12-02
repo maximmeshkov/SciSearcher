@@ -15,6 +15,7 @@ class Services:
     def __init__(self):
         self.collections = {}
         self.calls = []
+        self.auth = []
         self.answer = "Измерение выполнено на частоте 5,4 ГГц [1]."
         self.down = set()
         self.on_chat = None
@@ -28,6 +29,8 @@ class Services:
 
     def __call__(self, method, url, data=None, **kwargs):
         self.calls.append((url, data))
+        if url.endswith("/models"):
+            self.auth.append(kwargs.get("headers", {}).get("Authorization"))
         if url.endswith("/embeddings"):
             if url in self.down:
                 raise HttpFailure(503, "offline")
@@ -272,6 +275,22 @@ class RagTest(unittest.TestCase):
         status = self.rag.status(self.a)
         self.assertEqual(status["state"], "waiting")
         self.assertIn("missing-embedding", status["last_error"])
+
+    def test_per_profile_api_key_sent_only_for_its_server(self):
+        p = self.settings["profiles"][0]
+        backup = dict(p, name="Backup", base_url="http://backup/v1", priority=20)
+        self.settings["profiles"].append(backup)
+        self.rag.save_settings(self.settings)
+        with patch.dict(os.environ, {"RAG_API_KEY": "env-key"}):
+            self.assertEqual(self.rag.models(0), ["chat", "embed"])
+            self.assertEqual(self.services.auth[-1], None)  # профиль без ключа: env не подставляется (URL != model_base())
+        p["api_key"] = "server-a"
+        backup["api_key"] = "server-b"
+        self.rag.save_settings(self.settings)
+        with patch.dict(os.environ, {"RAG_API_KEY": "env-key"}):
+            self.rag.models(0)
+            self.rag.models(1)
+        self.assertEqual(self.services.auth[-2:], ["Bearer server-a", "Bearer server-b"])
 
     def test_external_qdrant_unset_switch_isolation_and_credentials(self):
         self.add(self.a, "doc", "Text")

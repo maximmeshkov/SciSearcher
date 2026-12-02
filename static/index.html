@@ -374,6 +374,7 @@
       <div class="form-grid">
         <label>Название <input name="name" required placeholder="Рабочая станция"></label>
         <label>Адрес API <input name="base_url" type="url" required placeholder="http://gpu.lan:8000/v1" spellcheck="false"></label>
+        <label>API-ключ <input name="api_key" type="password" autocomplete="off" placeholder="Если сервер требует Bearer-токен" spellcheck="false"></label>
         <label>Модель эмбеддингов <input name="embedding_model" placeholder="Имя модели на сервере" spellcheck="false">
           <select class="server-model-select" data-model-role="embedding" aria-label="Выбрать модель эмбеддингов на сервере" hidden></select></label>
         <label>Модель ответа <input name="chat_model" placeholder="Имя модели на сервере" spellcheck="false">

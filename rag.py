@@ -85,7 +85,7 @@ def defaults():
     embedding = os.getenv("RAG_EMBEDDING_MODEL", "")
     chat = os.getenv("RAG_CHAT_MODEL", "")
     return {"embedding_model": embedding, "chat_model": chat, "profiles": [
-        {"name": "LM Studio", "base_url": model_base(), "embedding_model": embedding, "chat_model": chat,
+        {"name": "LM Studio", "base_url": model_base(), "api_key": "", "embedding_model": embedding, "chat_model": chat,
          "priority": 10, "concurrency": 1, "chat_mode": "openai", "max_tokens": 768, "enabled": True,
          "days": list(range(7)), "start": "", "end": "", "timezone": "Europe/Moscow"}]}
 
@@ -117,6 +117,7 @@ def clean_settings(data):
         if not isinstance(raw, dict):
             raise ValueError("Некорректный профиль.")
         p = {key: string(raw, key) for key in ("name", "embedding_model", "chat_model", "start", "end", "timezone")}
+        p["api_key"] = string(raw, "api_key")
         p["base_url"] = string(raw, "base_url", 1000).rstrip("/")
         u = urlsplit(p["base_url"])
         if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password or u.query or u.fragment:
@@ -246,7 +247,7 @@ class Rag:
         if type(profile_index) is not int or not 0 <= profile_index < len(profiles):
             raise ValueError("Профиль не найден.")
         url = profiles[profile_index]["base_url"]
-        secret = os.getenv("RAG_API_KEY") if url == model_base() else None
+        secret = profiles[profile_index].get("api_key") or (os.getenv("RAG_API_KEY") if url == model_base() else "")
         result = http_json("GET", url + "/models", timeout=10,
                            headers={"Authorization": f"Bearer {secret}"} if secret else {})
         try:
@@ -365,7 +366,7 @@ class Rag:
                 self._active[url] = self._active.get(url, 0) + 1
                 self._active_models[model_slot] = self._active_models.get(model_slot, 0) + 1
             try:
-                secret = os.getenv("RAG_API_KEY") if p["base_url"] == model_base() else None
+                secret = p.get("api_key") or (os.getenv("RAG_API_KEY") if p["base_url"] == model_base() else "")
                 headers = {"Authorization": f"Bearer {secret}"} if secret else {}
                 if role == "chat" and p.get("chat_mode") == "lmstudio_fast":
                     # LM Studio exposes per-request reasoning control on its native endpoint.
