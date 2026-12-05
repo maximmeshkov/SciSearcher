@@ -61,7 +61,7 @@
         <div class="library-stats" role="group" aria-label="Показать статьи по статусу">
           <button type="button" class="stat" data-scope="all"><strong id="stat-articles">—</strong>Все статьи</button>
           <button type="button" class="stat" data-scope="full_text"><strong id="stat-full-text">—</strong>Извлечённые тексты</button>
-          <button type="button" class="stat" id="indexed-stat" aria-controls="research-panel"><strong id="stat-indexed">—</strong>В поиске ИИ</button>
+          <button type="button" class="stat" id="indexed-stat"><strong id="stat-indexed">—</strong>В Qdrant</button>
           <button type="button" class="stat" data-scope="metadata_only"><strong id="stat-metadata">—</strong>Без полного текста</button>
           <button type="button" class="stat" data-scope="pdf"><strong id="stat-pdf">—</strong>С локальным файлом</button>
         </div>
@@ -79,35 +79,6 @@
           <button id="show-runs" class="text-button" type="button">Журнал запусков</button>
         </div>
 
-        <div class="view-switch" role="group" aria-label="Раздел библиотеки">
-          <button id="catalog-view" type="button" aria-controls="catalog-panel" aria-pressed="true">Каталог</button>
-          <button id="research-view" type="button" aria-controls="research-panel" aria-pressed="false">Вопросы по статьям</button>
-        </div>
-        <section id="research-panel" class="article-section research-panel" aria-labelledby="research-heading" hidden>
-          <header class="research-heading">
-            <div><h2 id="research-heading">Вопросы по статьям</h2><p id="rag-status" class="secondary" role="status"></p></div>
-            <button type="button" class="button" id="research-settings">Настроить модели</button>
-          </header>
-          <p id="rag-issue" class="form-error" hidden></p>
-          <form id="question-form" class="question-form">
-            <label for="research-question">Что найти в полных текстах этой библиотеки?</label>
-            <textarea id="research-question" rows="3" maxlength="4000" required placeholder="Например, какие методы измерения load-pull сравнивают авторы?"></textarea>
-            <div class="action-row">
-              <label class="question-model">Модель ответа <select id="question-model"><option value="">По настройкам</option></select></label>
-              <button class="button primary" type="submit" value="ask">Получить ответ с источниками</button>
-              <button class="button" type="submit" value="search">Найти фрагменты</button>
-            </div>
-          </form>
-          <p id="question-status" class="secondary" role="status"></p>
-          <article id="research-result" hidden>
-            <h3 id="answer-heading">Ответ</h3>
-            <div id="research-answer" class="research-answer"></div>
-            <p id="answer-model" class="secondary"></p>
-            <section id="sources-panel" aria-labelledby="citations-heading" hidden>
-              <h3 id="citations-heading">Источники</h3><ol id="citations" class="citations"></ol>
-            </section>
-          </article>
-        </section>
         <section id="catalog-panel" class="article-section" aria-labelledby="articles-heading">
           <div class="article-toolbar">
             <div class="article-title">

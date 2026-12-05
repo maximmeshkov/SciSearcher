@@ -87,8 +87,6 @@ const state = {
   refresh: null,
   sourceTypes: [],
   sourceRequest: null,
-  view: new URL(location.href).searchParams.get("view") === "research" ? "research" : "catalog",
-  questionRequest: 0,
   settings: null,
   statusRequest: 0,
   resolving: new Set(),
@@ -167,8 +165,6 @@ function rememberSelection() {
   else url.searchParams.delete("library");
   if (!state.scopeExplicit) url.searchParams.delete("scope");
   else url.searchParams.set("scope", state.scope);
-  if (state.view === "research") url.searchParams.set("view", "research");
-  else url.searchParams.delete("view");
   if (location.href !== url.href) history.replaceState(null, "", url);
 }
 
@@ -484,7 +480,7 @@ function refreshLibraries() {
         resetResearch();
         void loadIndexStatus();
         await loadArticles(true);
-      } else if (current && ((state.view === "catalog" && !byId("catalog-recovery").hidden) ||
+      } else if (current && (!byId("catalog-recovery").hidden ||
           ["last_status", "last_run_at", "article_count", "full_text_count", "pdf_count",
           "parse_waiting", "parse_failed", "excluded_count", "download_failed_count", "no_pdf_count"]
           .some((key) => previous[key] !== current[key]))) {
@@ -1056,25 +1052,9 @@ function scopedArticlePath(libraryId, articleId) {
   return libraryPath(libraryId) + "/articles/" + encodeURIComponent(articleId);
 }
 
-function updateView() {
-  const research = state.view === "research";
-  byId("research-panel").hidden = !research;
-  byId("catalog-panel").hidden = research;
-  byId("research-view").setAttribute("aria-pressed", String(research));
-  byId("indexed-stat").setAttribute("aria-pressed", String(research));
-  byId("catalog-view").setAttribute("aria-pressed", String(!research));
+function updateScopePressed() {
   for (const button of document.querySelectorAll(".stat[data-scope]")) {
-    button.setAttribute("aria-pressed", String(!research && state.scope === button.dataset.scope));
-  }
-}
-
-function setView(view) {
-  state.view = view;
-  updateView();
-  rememberSelection();
-  if (view === "research") {
-    void loadIndexStatus();
-    if (!state.settings) void api("/api/rag/settings").then(updateModelChoices).catch(() => {});
+    button.setAttribute("aria-pressed", String(state.scope === button.dataset.scope));
   }
 }
 
@@ -1084,7 +1064,6 @@ function selectScope(value) {
   state.scopeExplicit = true;
   state.offset = 0;
   scopeFilter.value = value;
-  setView("catalog");
   updateScopeControls(selected());
   if (!byId("catalog-recovery").hidden) void loadIndexStatus();
   void loadArticles(true);
@@ -1110,27 +1089,15 @@ function updateScopeControls(library) {
   }
   byId("catalog-recovery").hidden = !["metadata_only", "no_pdf", "download_failed"].includes(state.scope);
   byId("retry-library").disabled = state.resolving.has(state.id + "/");
-  updateView();
+  updateScopePressed();
 }
 
 function resetResearch() {
-  state.questionRequest++;
-  byId("research-question").value = "";
-  byId("research-result").hidden = true;
-  byId("question-form").querySelectorAll("button").forEach((button) => { button.disabled = false; });
-  show(byId("question-status"), "");
-  show(byId("rag-issue"), "");
-  byId("rag-status").textContent = "";
   byId("stat-indexed").textContent = "—";
   byId("connect-index").hidden = true;
   byId("discovery-status").textContent = "Поиск доступных копий для статей библиотеки.";
   show(byId("run-download-status"), "");
 }
-
-const indexStates = {
-  idle: "Ожидание новых текстов", indexing: "Идёт индексация",
-  waiting: "Ожидание сервера моделей", unconfigured: "Требуется настройка индекса",
-};
 
 async function loadIndexStatus() {
   const libraryId = state.id;
@@ -1141,7 +1108,6 @@ async function loadIndexStatus() {
     if (libraryId !== state.id || request !== state.statusRequest) return;
     byId("stat-indexed").textContent = Number.isInteger(result.indexed) ? numberFormat.format(result.indexed) : "—";
     byId("connect-index").hidden = result.qdrant_url !== "";
-    const details = [];
     const discovery = result.discovery;
     if (discovery) {
       const counters = [
@@ -1166,14 +1132,11 @@ async function loadIndexStatus() {
       }
     }
     if (Number.isInteger(result.indexed) && Number.isInteger(result.full_text)) {
-      details.push("В индексе " + numberFormat.format(result.indexed) + " из " + numberFormat.format(result.full_text) + " полных текстов");
+      byId("stat-indexed").title = "Qdrant: " + numberFormat.format(result.indexed)
+        + " из " + numberFormat.format(result.full_text) + " полных текстов";
     }
-    if (Number.isInteger(result.pending) && result.pending > 0) details.push("в очереди " + numberFormat.format(result.pending));
-    if (indexStates[result.state]) details.push(indexStates[result.state]);
-    byId("rag-status").textContent = details.join(" · ");
-    show(byId("rag-issue"), result.last_error || "");
   } catch (error) {
-    if (libraryId === state.id && request === state.statusRequest) show(byId("rag-issue"), error.message);
+    if (libraryId === state.id && request === state.statusRequest) showNotice("Qdrant: " + error.message, true);
   }
 }
 
@@ -1337,74 +1300,6 @@ function openSource(source) {
   void loadReaderText();
 }
 
-function renderResearch(answer, sources, model) {
-  const list = byId("citations");
-  list.replaceChildren();
-  const entries = new Map();
-  for (const [index, source] of sources.entries()) {
-    const number = source.number || index + 1;
-    const card = make("li", "citation");
-    card.tabIndex = -1;
-    entries.set(String(number), card);
-    const top = make("div", "citation-heading");
-    top.append(make("span", "citation-number", "[" + number + "]"), make("h4", "", source.title || "Статья"));
-    card.append(top);
-    const meta = [source.doi && "DOI " + source.doi, source.section, source.page && "с. " + source.page].filter(Boolean);
-    if (meta.length) card.append(make("p", "secondary", meta.join(" · ")));
-    card.append(make("blockquote", "", source.text));
-    if (Number.isInteger(source.article_id)) {
-      const open = make("button", "text-button", source.page ? "Открыть страницу " + source.page : "Прочитать источник");
-      open.type = "button";
-      open.addEventListener("click", () => openSource(source));
-      card.append(open);
-    }
-    list.append(card);
-  }
-  const output = byId("research-answer");
-  output.replaceChildren();
-  const fragments = (answer || "").split(/(\[\d+\])/g);
-  for (const fragment of fragments) {
-    const target = /^\[(\d+)\]$/.exec(fragment);
-    const card = target && entries.get(target[1]);
-    if (!card) { output.append(document.createTextNode(fragment)); continue; }
-    const jump = make("button", "citation-jump", fragment);
-    jump.type = "button";
-    jump.setAttribute("aria-label", "К источнику " + target[1]);
-    jump.addEventListener("click", () => { card.focus(); card.scrollIntoView({ block: "nearest" }); });
-    output.append(jump);
-  }
-  byId("answer-heading").hidden = !answer;
-  output.hidden = !answer;
-  show(byId("answer-model"), model ? "Модель ответа · " + model : "");
-  byId("sources-panel").hidden = !sources.length;
-  byId("research-result").hidden = !answer && !sources.length;
-}
-
-async function askLibrary(event) {
-  event.preventDefault();
-  const query = byId("research-question").value.trim();
-  if (!query || !state.id) return;
-  const request = ++state.questionRequest;
-  const action = event.submitter?.value === "search" ? "search" : "ask";
-  const payload = { query };
-  if (action === "ask" && byId("question-model").value) payload.model = byId("question-model").value;
-  const buttons = byId("question-form").querySelectorAll("button");
-  for (const button of buttons) button.disabled = true;
-  byId("research-result").hidden = true;
-  show(byId("question-status"), action === "ask" ? "Ищем источники и готовим ответ…" : "Ищем фрагменты…", "secondary");
-  try {
-    const result = await api(libraryPath(state.id) + "/rag/" + action, sendJson("POST", payload));
-    if (request !== state.questionRequest) return;
-    const sources = Array.isArray(result) ? result : result.sources || [];
-    renderResearch(result.answer, sources, result.model);
-    show(byId("question-status"), sources.length || result.answer ? "" : "В индексе этой библиотеки подходящих фрагментов пока нет.", "secondary");
-  } catch (error) {
-    if (request === state.questionRequest) show(byId("question-status"), error.message, "form-error");
-  } finally {
-    if (request === state.questionRequest) for (const button of buttons) button.disabled = false;
-  }
-}
-
 async function reparseArticle() {
   const article = state.article;
   if (!article) return;
@@ -1427,14 +1322,6 @@ async function reparseArticle() {
 
 function updateModelChoices(settings) {
   state.settings = settings;
-  const list = byId("question-model");
-  const previous = list.value;
-  list.replaceChildren(new Option("По настройкам", ""));
-  const enabled = settings.profiles.filter((profile) => profile.enabled);
-  const names = new Set(enabled.map((profile) => profile.chat_model).filter(Boolean));
-  if (settings.chat_model) names.add(settings.chat_model);
-  for (const name of names) list.add(new Option(name, name));
-  if (names.has(previous)) list.value = previous;
 }
 
 function populateModelSelect(select, values) {
@@ -1611,19 +1498,14 @@ async function saveModels(event) {
 }
 
 byId("reparse-article").addEventListener("click", reparseArticle);
-byId("research-settings").addEventListener("click", showModels);
 byId("welcome-connect").addEventListener("click", showModels);
 byId("connect-index-button").addEventListener("click", showModels);
 byId("open-model-settings").addEventListener("click", showModels);
 byId("models-form").addEventListener("submit", saveModels);
 byId("add-profile").addEventListener("click", () => addProfile().querySelector('[name="name"]').focus());
-byId("catalog-view").addEventListener("click", () => setView("catalog"));
-byId("indexed-stat").addEventListener("click", () => setView("research"));
-byId("research-view").addEventListener("click", () => setView("research"));
 for (const button of document.querySelectorAll(".stat[data-scope]")) {
   button.addEventListener("click", () => selectScope(button.dataset.scope));
 }
-byId("question-form").addEventListener("submit", askLibrary);
 for (const mode of ["text", "pdf", "image"]) {
   byId("reader-" + mode + "-button").addEventListener("click", () => readerMode(mode));
 }
@@ -1649,8 +1531,7 @@ byId("exclusion-form").addEventListener("submit", excludeArticle);
 byId("retry-article").addEventListener("click", () => state.article && resolveFullText(state.article));
 byId("retry-library").addEventListener("click", () => resolveFullText(null));
 
-updateView();
-if (state.view === "research") void api("/api/rag/settings").then(updateModelChoices).catch(() => {});
+updateScopePressed();
 void loadSourceTypes().catch(() => null).then(refreshLibraries);
 void api("/api/info").then(({version}) => show(byId("app-version"), version, "brand-caption app-version")).catch(() => {});
 setInterval(() => {
