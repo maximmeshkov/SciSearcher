@@ -116,6 +116,16 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual([(row["id"], row["pdf_url"]) for row in self.catalog.pending(self.library, 40)],
                          [(older, replacement)])
 
+    def test_download_retry_delay_is_capped_at_one_day(self):
+        article = self.add(self.library, "crossref", doi=DOI, pdf_url=COPY)
+        with self.catalog.connection(write=True) as db:
+            db.execute("UPDATE articles SET download_attempts=8 WHERE id=?", (article,))
+        before = datetime.now(timezone.utc)
+        self.catalog.download_failed(article, "PDF: HTTP 418")
+        retry_at = datetime.fromisoformat(self.catalog.article(article)["retry_at"])
+        self.assertLessEqual(retry_at - before, timedelta(hours=24, minutes=1))
+        self.assertGreater(retry_at - before, timedelta(hours=23))
+
     def test_pending_processes_oldest_eligible_first_as_new_copies_arrive(self):
         first_run = datetime(2020, 1, 1, 12, tzinfo=timezone.utc)
         with patch("catalog.datetime") as clock:

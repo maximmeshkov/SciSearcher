@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS discovery (
     next_try INTEGER NOT NULL DEFAULT 0,
     requested_by INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0,
+    last_attempt INTEGER NOT NULL DEFAULT 0,
     detail TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS article_references (
@@ -181,6 +182,8 @@ class Catalog:
             db.executescript(SCHEMA)
             if "progress" not in {row[1] for row in db.execute("PRAGMA table_info(runs)")}:
                 db.execute("ALTER TABLE runs ADD COLUMN progress TEXT NOT NULL DEFAULT '{}'")
+            if "last_attempt" not in {row[1] for row in db.execute("PRAGMA table_info(discovery)")}:
+                db.execute("ALTER TABLE discovery ADD COLUMN last_attempt INTEGER NOT NULL DEFAULT 0")
             db.execute("INSERT OR IGNORE INTO catalog_metadata VALUES ('identity', ?)", (str(uuid.uuid4()),))
             self.identity = db.execute("SELECT value FROM catalog_metadata WHERE key = 'identity'").fetchone()[0]
             # Merges can delete the highest article ID; never allocate it again.
@@ -542,7 +545,7 @@ class Catalog:
             row = db.execute("SELECT download_attempts FROM articles WHERE id = ?", (article_id,)).fetchone()
             if not row or not self._visible(db, article_id):
                 return
-            delay = min(24 * 7, 2 ** min(row[0], 8))
+            delay = min(24, 2 ** min(row[0], 5))
             next_try = (datetime.now(timezone.utc) + timedelta(hours=delay)).isoformat()
             db.execute("""UPDATE articles SET download_status = 'failed', download_error = ?,
                 retry_at = ?, download_attempts = download_attempts + 1 WHERE id = ? AND body = ''""",

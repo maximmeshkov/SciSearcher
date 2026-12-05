@@ -61,8 +61,9 @@ class Discovery:
         by_id = {item["id"]: item for item in items}
         slots = ",".join("?" for _ in by_id)
         with self.catalog.connection() as db:
-            for row in db.execute(f"SELECT article_id,status,detail,next_try FROM discovery WHERE article_id IN ({slots})", tuple(by_id)):
-                by_id[row[0]].update(discovery_status=row[1], discovery_detail=row[2], discovery_next_try=row[3])
+            for row in db.execute(f"SELECT article_id,status,detail,next_try,attempts,last_attempt FROM discovery WHERE article_id IN ({slots})", tuple(by_id)):
+                by_id[row[0]].update(discovery_status=row[1], discovery_detail=row[2], discovery_next_try=row[3],
+                                     discovery_attempts=row[4], discovery_last_attempt=row[5])
 
     def _claim(self):
         with self.catalog.connection(write=True) as db:
@@ -108,12 +109,19 @@ class Discovery:
         except Exception:
             logging.exception("Ошибка обработки PDF статьи %s", item["id"])
             state, detail = "failed", "Ошибка обработки файла. Подробности в журнале."
+        detail = detail[:1000]
         if direct and state == "failed":
-            self.catalog.download_failed(item["id"], detail[:300])
-        delay = 30 * 86400 if state in ("found","no_copy") else 3600 * min(168, 2**min(item["attempts"],8))
+            self.catalog.download_failed(item["id"], detail)
+        if state == "found":
+            delay = 30 * 86400
+        elif state == "no_copy":
+            delay = 7 * 86400  # sources change: look again next week
+        else:
+            delay = 3600 * min(24, 2 ** min(item["attempts"], 5))  # an error is retried within a day
+        now = int(time.time())
         with self.catalog.connection(write=True) as db:
-            db.execute("""UPDATE discovery SET status=?,detail=?,next_try=?,requested_by=NULL,attempts=attempts+1
-                WHERE article_id=?""", (state, detail, int(time.time())+delay, item["id"]))
+            db.execute("""UPDATE discovery SET status=?,detail=?,next_try=?,requested_by=NULL,attempts=attempts+1,
+                last_attempt=? WHERE article_id=?""", (state, detail, now + delay, now, item["id"]))
         return state, detail
 
     def run_direct(self, library_id):

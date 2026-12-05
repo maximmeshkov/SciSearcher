@@ -48,7 +48,12 @@ class _Session:
             headers = {
                 "User-Agent": user_agent or "SciSearcher/1.0 (+https://github.com/maximmeshkov/SciSearcher)",
                 "Accept-Language": "en-US,en;q=0.9",
-                "Accept": "*/*",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                "Referer": f"https://{self.host}/",
+                "Upgrade-Insecure-Requests": "1",
+                "Sec-Fetch-Dest": "document",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "none",
                 "Connection": "close",
             }
             if self.cookies:
@@ -135,6 +140,9 @@ def resolve(doi, external_id, get):
             if status in (403, 429):
                 captcha_error = TemporaryFetchError(f"{base}: проверка на робота")
                 continue
+            if status == 404:
+                # Sci-Hub answers 404 when the shared database has no copy for the DOI.
+                return
             if status != 200:
                 last_error = TemporaryFetchError(f"{base}: HTTP {status}")
                 continue

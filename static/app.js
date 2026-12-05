@@ -47,6 +47,10 @@ function discoveryState(article) {
   const label = labels[article.discovery_status];
   if (!label) return null;
   const details = [label, article.discovery_detail];
+  if (article.discovery_attempts > 0) details.push("Попыток " + numberFormat.format(article.discovery_attempts));
+  if (article.discovery_last_attempt > 0) {
+    details.push("Последняя попытка " + dateFormat.format(new Date(article.discovery_last_attempt * 1000)));
+  }
   if (["no_copy", "failed"].includes(article.discovery_status) && article.discovery_next_try > 0) {
     details.push("Следующая проверка " + dateFormat.format(new Date(article.discovery_next_try * 1000)));
   }
@@ -1147,11 +1151,18 @@ async function loadIndexStatus() {
       byId("discovery-status").textContent = counters.map(([key, label]) =>
         label + " · " + numberFormat.format(discovery[key])).join(" / ") || "Очередь поиска доступных копий пуста.";
       if (selected()?.download_open_access) {
-        show(byId("run-download-status"),
-          "Открытые PDF · сохранено автоматически " + numberFormat.format(discovery.recovered || 0) +
-          " · в очереди " + numberFormat.format(discovery.queued || 0) +
-          " · проверяется " + numberFormat.format(discovery.checking || 0) +
-          " · ещё не проверено " + numberFormat.format(discovery.unchecked || 0), "secondary");
+        const library = selected();
+        const total = Number.isInteger(library?.pdf_count) && Number.isInteger(library?.no_pdf_count)
+          ? library.pdf_count + library.no_pdf_count : null;
+        const parts = ["Автозагрузка PDF",
+          "скачано " + numberFormat.format(discovery.recovered || 0) +
+            (Number.isInteger(total) ? " из " + numberFormat.format(total) : ""),
+          "в очереди " + numberFormat.format(discovery.queued || 0)];
+        for (const [key, label] of [["checking", "сейчас качается"], ["no_copy", "копия не найдена"],
+                                    ["failed", "ошибки"], ["unchecked", "ещё не проверено"]]) {
+          if (discovery[key]) parts.push(label + " " + numberFormat.format(discovery[key]));
+        }
+        show(byId("run-download-status"), parts.join(" · "), "secondary");
       }
     }
     if (Number.isInteger(result.indexed) && Number.isInteger(result.full_text)) {

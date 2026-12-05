@@ -139,7 +139,13 @@ def get_bytes(url: str, limit: int, *, accept: str = "*/*", api_key: str = "") -
             if session_cookies.get(host):
                 headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in session_cookies[host].items())
             if user_agent:
+                # Profiled hosts (IEEE, Sci-Hub) see the navigation headers a browser
+                # sends; unprofiled API hosts stay plain.
                 headers["Accept-Language"] = "en-US,en;q=0.9"
+                headers["Upgrade-Insecure-Requests"] = "1"
+                headers["Sec-Fetch-Dest"] = "document"
+                headers["Sec-Fetch-Mode"] = "navigate"
+                headers["Sec-Fetch-Site"] = "none"
             if api_key:
                 headers["x-api-key"] = api_key
             connection.request("GET", target, headers=headers)

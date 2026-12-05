@@ -147,6 +147,8 @@ try {
   await until(() => page(() => document.querySelector("#runs").innerText.includes("Автоматически сохранено PDF за время поиска 1")),
     "live journal includes the background download");
   assert.match(await page(() => document.querySelector("#runs-file-summary").innerText), /с локальным файлом 1/);
+  await until(() => page(() => document.querySelector("#run-download-status").innerText.includes("скачано 1 из 1")),
+    "explicit download progress with queue counts");
   await page(() => document.querySelector("#runs-dialog").close());
   await until(() => page(() => document.querySelector("#run-meta").textContent.includes("Следующий поиск")), "search finishes");
 

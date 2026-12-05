@@ -87,6 +87,37 @@ class PublicCopiesTest(unittest.TestCase):
             digest = catalog.attachment(article, "pdf")
             self.assertEqual(catalog.files.path(digest).read_bytes(), correct_pdf)
 
+    def test_profiled_download_sends_browser_navigation_headers(self):
+        reply = Mock(status=200)
+        reply.__enter__ = Mock(return_value=reply)
+        reply.__exit__ = Mock(return_value=False)
+        reply.getheader.side_effect = lambda key, default=None: default
+        reply.read1.side_effect = [b"", b""]
+        with (patch("sources.net._open_public"), patch("sources.net._TLS"),
+              patch("sources.net.http.client.HTTPConnection") as connection):
+            connection.return_value.getresponse.return_value = reply
+            self.assertEqual(get_bytes("https://ieeexplore.ieee.org/document/42", 100), b"")
+        headers = connection.return_value.request.call_args.kwargs["headers"]
+        for name, value in (("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Mode", "navigate"),
+                            ("Sec-Fetch-Site", "none"), ("Upgrade-Insecure-Requests", "1"),
+                            ("Accept-Language", "en-US,en;q=0.9")):
+            self.assertEqual(headers.get(name), value)
+        self.assertIn("Chrome/", headers["User-Agent"])
+
+    def test_plain_api_download_keeps_no_browser_navigation_headers(self):
+        reply = Mock(status=200)
+        reply.__enter__ = Mock(return_value=reply)
+        reply.__exit__ = Mock(return_value=False)
+        reply.getheader.side_effect = lambda key, default=None: default
+        reply.read1.side_effect = [b"", b""]
+        with (patch("sources.net._open_public"), patch("sources.net._TLS"),
+              patch("sources.net.http.client.HTTPConnection") as connection):
+            connection.return_value.getresponse.return_value = reply
+            get_bytes("https://api.openalex.org/works/42", 100)
+        headers = connection.return_value.request.call_args.kwargs["headers"]
+        self.assertNotIn("Sec-Fetch-Dest", headers)
+        self.assertNotIn("Upgrade-Insecure-Requests", headers)
+
     def test_gzip_response_uses_the_decompressed_byte_limit(self):
         data = b"public catalogue " * 100
         blob = gzip.compress(data)
