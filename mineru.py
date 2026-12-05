@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 class MinerUHTTPError(ValueError):
@@ -162,11 +162,20 @@ def result_parts(result):
     with zipfile.ZipFile(io.BytesIO(result)) as archive:
         images = {name: archive.read(name) for name in archive.namelist()
                   if name.startswith("images/") and not name.endswith("/")}
-        for name in archive.namelist():
-            if middle is None and name.endswith(".json"):
+        names = [name for name in archive.namelist() if not name.endswith("/")]
+        def is_middle(name):
+            base = PurePosixPath(name.replace("\\", "/")).name
+            return base in ("middle.json", "middle_json.json") or base.endswith("_middle.json")
+        preferred = [name for name in names if is_middle(name)]
+        candidates = preferred + [name for name in names if name.endswith(".json") and name not in preferred]
+        for name in candidates:
+            try:
                 data = json.loads(archive.read(name))
-                if isinstance(data, dict) and isinstance(data.get("pages"), list):
-                    middle = data
+            except (ValueError, UnicodeDecodeError, OSError, zipfile.BadZipFile):
+                continue
+            if isinstance(data, dict) and isinstance(data.get("pages"), list) and data["pages"]:
+                middle = data
+                break
     if middle is None:
         raise ValueError("В ответе MinerU нет разбора страниц.")
     return middle, images

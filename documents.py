@@ -1,5 +1,6 @@
 """Extract searchable text without changing the original article file."""
 
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 import hashlib
@@ -76,13 +77,16 @@ def _extract_pdf(data: bytes) -> tuple[str, int]:
         if page_count > MAX_PDF_PAGES:
             raise ValueError(f"В PDF больше {MAX_PDF_PAGES} страниц.")
         sections = []
+        page_texts = []
         for page_number, page in enumerate(reader.pages, start=1):
             contents = page.get_contents()
             if contents is None:
+                page_texts.append("")
                 continue
             if len(contents.get_data()) > MAX_PDF_PAGE_STREAM_BYTES:
                 raise ValueError(f"Слишком большой поток содержимого PDF на странице {page_number}.")
-            text = _clean_text(page.extract_text() or "")
+            page_texts.append(_clean_text(page.extract_text() or ""))
+        for page_number, text in enumerate(_strip_repeated_lines(page_texts), start=1):
             if _has_text(text):
                 sections.append(f"## Страница {page_number}\n\n{text}")
     except ValueError:
@@ -93,6 +97,25 @@ def _extract_pdf(data: bytes) -> tuple[str, int]:
     if not sections:
         raise ValueError("В PDF нет извлекаемого текста. Для скана сначала нужен OCR.")
     return "\n\n".join(sections), page_count
+
+
+def _strip_repeated_lines(page_texts: list[str]) -> list[str]:
+    """Drop running headers, footers and watermarks repeated on most pages.
+
+    A line is removed only when it shows up on more than half of the *distinct pages*;
+    several occurrences inside one page stay unique. A scan whose selectable layer is
+    only a publisher watermark must not pass as full text.
+    """
+    if len(page_texts) < 2:
+        return page_texts
+    pages_with_line = Counter()
+    for text in page_texts:
+        for line in {line.strip() for line in text.splitlines() if line.strip()}:
+            pages_with_line[line] += 1
+    repeated = {line for line, pages in pages_with_line.items() if pages > len(page_texts) / 2}
+    return ["\n".join(line for line in text.splitlines()
+                      if not line.strip() or line.strip() not in repeated).strip()
+            for text in page_texts]
 
 
 def _tag(element: ET.Element) -> str:
@@ -336,8 +359,14 @@ def _mineru_block(block: dict, links: dict[str, str]) -> str:
         for part in content:
             part_kind = part.get("type", "") if isinstance(part, dict) else ""
             if part_kind.endswith("_body"):
-                if part.get("image_path") in links:
-                    parts.append(f"![{kind}]({links[part['image_path']]})")
+                link = None
+                for key in ("image_path", "img_path"):
+                    path = part.get(key)
+                    if path in links:
+                        link = links[path]
+                        break
+                if link:
+                    parts.append(f"![{kind}]({link})")
                 if part_kind == "table_body":
                     parts.append(_mineru_spans(part.get("content", "")).strip())
             else:

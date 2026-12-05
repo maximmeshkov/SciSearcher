@@ -1,7 +1,7 @@
 services:
   scisearcher:
     environment:
-      MINERU_URL: ${MINERU_URL-http://mineru:8000}
+      MINERU_URL: ${MINERU_URL:-http://mineru:8000}
 
   # PDF parsing. Reachable only from scisearcher on the compose network, so it has no published port.
   mineru:

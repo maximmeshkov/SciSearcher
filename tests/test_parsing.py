@@ -73,7 +73,7 @@ class PreparedTextTest(unittest.TestCase):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as files:
             files.writestr("markdown.md", "# ignored")
-            files.writestr("structured_content.json", json.dumps({"blocks": []}))
+            files.writestr("structured_content.json", json.dumps({"pages": [{"page_idx": 0, "blocks": []}]}))
             files.writestr("middle_json.json", json.dumps(MIDDLE))
             files.writestr("images/", "")
             files.writestr("images/page_2_chart_3.jpg", PICTURE)
@@ -81,6 +81,14 @@ class PreparedTextTest(unittest.TestCase):
         self.assertEqual(result_parts(json.dumps(MIDDLE).encode()), (MIDDLE, {}))
         with self.assertRaises(ValueError):
             result_parts(json.dumps({"blocks": []}).encode())
+
+    def test_chart_picture_is_linked_by_img_path_too(self):
+        middle = {"pages": [{"page_idx": 0, "blocks": [{"type": "chart", "content": [
+            {"type": "chart_body", "img_path": "images/page_1_chart_0.jpg", "content": ""},
+            {"type": "chart_caption", "content": [span("Fig. 1. Gain.")]}]}]}]}
+        digest = hashlib.sha256(PICTURE).hexdigest()
+        prepared = from_mineru(middle, {"images/page_1_chart_0.jpg": PICTURE})
+        self.assertIn(f"![chart](/api/files/{digest}.jpg)", prepared.body)
 
     def test_figures_link_to_their_stored_pictures(self):
         prepared = from_mineru(MIDDLE, {"images/page_2_chart_3.jpg": PICTURE})
