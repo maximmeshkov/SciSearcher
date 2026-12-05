@@ -84,8 +84,11 @@ def model_base():
 def defaults():
     embedding = os.getenv("RAG_EMBEDDING_MODEL", "")
     chat = os.getenv("RAG_CHAT_MODEL", "")
+    mineru_url = os.getenv("MINERU_URL", "").rstrip("/")
+    mineru_model = os.getenv("MINERU_MODEL", "")
     return {"embedding_model": embedding, "chat_model": chat, "profiles": [
         {"name": "LM Studio", "base_url": model_base(), "api_key": "", "embedding_model": embedding, "chat_model": chat,
+         "mineru_url": mineru_url, "mineru_model": mineru_model,
          "priority": 10, "concurrency": 1, "chat_mode": "openai", "max_tokens": 768, "enabled": True,
          "days": list(range(7)), "start": "", "end": "", "timezone": "Europe/Moscow"}]}
 
@@ -116,12 +119,18 @@ def clean_settings(data):
     for raw in data["profiles"]:
         if not isinstance(raw, dict):
             raise ValueError("Некорректный профиль.")
-        p = {key: string(raw, key) for key in ("name", "embedding_model", "chat_model", "start", "end", "timezone")}
+        p = {key: string(raw, key) for key in ("name", "embedding_model", "chat_model", "mineru_model", "start", "end", "timezone")}
         p["api_key"] = string(raw, "api_key")
         p["base_url"] = string(raw, "base_url", 1000).rstrip("/")
         u = urlsplit(p["base_url"])
         if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password or u.query or u.fragment:
             raise ValueError("Нужен HTTP(S) адрес OpenAI-совместимого API без логина, пароля и query.")
+        p["mineru_url"] = string(raw, "mineru_url", 1000).rstrip("/")
+        if p["mineru_url"]:
+            mu = urlsplit(p["mineru_url"])
+            if mu.scheme not in ("http", "https") or not mu.hostname or mu.username or mu.password \
+                    or mu.query or mu.fragment:
+                raise ValueError("Нужен HTTP(S) адрес MinerU без логина, пароля и query.")
         p["priority"] = raw.get("priority", 10)
         p["concurrency"] = raw.get("concurrency", 1)
         p["chat_mode"] = raw.get("chat_mode", "openai")
@@ -254,6 +263,12 @@ class Rag:
             return sorted({item["id"] for item in result["data"] if isinstance(item["id"], str)})
         except (KeyError, TypeError) as error:
             raise RagUnavailable("API не вернул список моделей OpenAI-совместимого формата.") from error
+
+    def mineru_endpoints(self, now=None):
+        """MinerU servers of the profiles inside their working window, by priority (lowest first)."""
+        profiles = sorted(self.settings()["profiles"], key=lambda p: p["priority"])
+        return [{"url": p["mineru_url"], "model": p.get("mineru_model", ""), "name": p.get("name", "")}
+                for p in profiles if p.get("enabled") and p.get("mineru_url") and in_window(p, now)]
 
     def _prefix(self, url):
         # Separate checkpoints and owned collections even when an operator switches back to an old endpoint.

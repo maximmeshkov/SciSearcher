@@ -1466,13 +1466,14 @@ for (const role of ["embedding", "chat"]) {
 function addProfile(profile, savedIndex) {
   const row = byId("profile-template").content.firstElementChild.cloneNode(true);
   profile ||= {
-    name: "", base_url: "", embedding_model: "", chat_model: "", priority: 10, enabled: true,
+    name: "", base_url: "", embedding_model: "", chat_model: "", mineru_url: "", mineru_model: "",
+    priority: 10, enabled: true,
     concurrency: 1, chat_mode: "openai", max_tokens: 768,
     days: [0, 1, 2, 3, 4, 5, 6], start: "", end: "", timezone: "Europe/Moscow",
   };
   const field = (key) => row.querySelector('[name="' + key + '"]');
-  for (const key of ["name", "base_url", "api_key", "embedding_model", "chat_model", "start", "end", "timezone", "priority",
-    "concurrency", "embedding_concurrency", "chat_concurrency"]) {
+  for (const key of ["name", "base_url", "api_key", "embedding_model", "chat_model", "mineru_url", "mineru_model",
+    "start", "end", "timezone", "priority", "concurrency", "embedding_concurrency", "chat_concurrency"]) {
     field(key).value = profile[key] ?? (key === "concurrency" ? 1 : "");
   }
   field("enabled").checked = profile.enabled;
@@ -1549,7 +1550,8 @@ function readProfile(row) {
     chat_mode: field("chat_mode").value, max_tokens: Number(field("max_tokens").value),
     days: [...row.querySelectorAll(".days input:checked")].map((checkbox) => Number(checkbox.value)),
   };
-  for (const key of ["name", "base_url", "api_key", "embedding_model", "chat_model", "start", "end", "timezone"]) {
+  for (const key of ["name", "base_url", "api_key", "embedding_model", "chat_model", "mineru_url", "mineru_model",
+    "start", "end", "timezone"]) {
     profile[key] = field(key).value.trim();
   }
   for (const key of ["embedding_concurrency", "chat_concurrency"]) {

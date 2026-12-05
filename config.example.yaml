@@ -11,6 +11,9 @@ servers:
     active_hours: "22:00-07:00"
     embedding_model: use_default
     response_model: use_default
+    # Optional: the MinerU parser service reachable from the app, and the VLM model it uses.
+    mineru_address: "http://models.example.test:8001"
+    mineru_model: "mineru2.5-pro-2605-1.2b"
 
   - name: Backup
     address: "http://backup.example.test:8000/v1"

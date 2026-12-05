@@ -204,10 +204,31 @@ class Indexer:
         self.discovery = Discovery(self)
         self.page_slots = threading.BoundedSemaphore(2)
         self.rag = Rag(catalog)
+        self._mineru_clients = {}
+
+    def mineru_client(self):
+        """MinerU client of the first enabled profile inside its window, or the environment fallback."""
+        endpoints = self.rag.mineru_endpoints()
+        if endpoints:
+            endpoint = endpoints[0]
+            tier = os.environ.get("MINERU_TIER", "")
+            key = (endpoint["url"], tier)
+            client = self._mineru_clients.get(key)
+            if client is None:
+                timeout = int(float(os.environ.get("MINERU_TIMEOUT_HOURS", "48")) * 3600)
+                client = MinerU(endpoint["url"], "", tier, timeout_seconds=timeout)
+                self._mineru_clients[key] = client
+            return client
+        return self.parser
+
+    def has_mineru(self):
+        """Whether any MinerU server is configured: an environment URL or an enabled profile."""
+        return self.parser is not None or bool(self.rag.mineru_endpoints())
 
     def parse_next(self):
-        """Extract one unread PDF locally, or advance one PDF/DjVu job on the configured MinerU server."""
-        if self.parser is None:
+        """Extract one unread PDF locally, or advance one PDF/DjVu job on the selected MinerU server."""
+        parser = self.mineru_client()
+        if parser is None:
             item = self.catalog.next_pypdf()
             if not item:
                 return False
@@ -221,8 +242,8 @@ class Indexer:
             else:
                 self.catalog.save_pypdf(article_id, digest, text)
             return True
-        remote = isinstance(self.parser, MinerU)
-        item = self.catalog.next_parse(server=self.parser.url, tier=self.parser.tier) if remote else self.catalog.next_parse()
+        remote = isinstance(parser, MinerU)
+        item = self.catalog.next_parse(server=parser.url, tier=parser.tier) if remote else self.catalog.next_parse()
         if item is None:
             return False
         article_id, format_name, digest = item
@@ -237,13 +258,13 @@ class Indexer:
 
                 name = f"article-{article_id}.pdf"
                 if remote:
-                    prepared = self.parser.parse_queued(pdf_path, name, self.catalog, article_id, digest,
-                                                        prepare=from_mineru)
+                    prepared = parser.parse_queued(pdf_path, name, self.catalog, article_id, digest,
+                                                    prepare=from_mineru)
                     if prepared is None:
                         self.catalog.resume_parse_later(article_id, digest)
                         return True
                 else:
-                    prepared = from_mineru(*self.parser.parse(pdf_path(), name))
+                    prepared = from_mineru(*parser.parse(pdf_path(), name))
         except ConnectionError as error:
             logging.warning("%s Статья %s вернётся в очередь.", error, article_id)
             self.catalog.resume_parse_later(article_id, digest)
@@ -282,7 +303,8 @@ class Indexer:
 
     def store_pdf(self, article_id, raw, provenance=None):
         body, problem = "", ""
-        if not self.parser:
+        mineru = self.has_mineru()
+        if not mineru:
             try:
                 body, _ = extract(raw, "pdf")
             except ValueError as error:
@@ -290,7 +312,7 @@ class Indexer:
         with self.catalog.files.stage([raw]) as (digest, staged):
             stored = self.catalog.attach(article_id, "pdf", digest, body, only_missing=True,
                                          error=problem, provenance=provenance, staged=staged, automatic_pdf=True)
-        if stored and self.parser:
+        if stored and mineru:
             self.catalog.queue_parse(article_id)
             self.parse_wake.set()
         return stored
@@ -424,7 +446,7 @@ class Indexer:
                     article_id, state, detail = result
                     if state == "failed":
                         errors.append(f"Статья {article_id} — загрузка PDF: {detail[:200]}")
-                    if state == "found" and not self.parser and (problem := self.catalog.article(article_id)["download_error"]):
+                    if state == "found" and not self.has_mineru() and (problem := self.catalog.article(article_id)["download_error"]):
                         errors.append(f"Статья {article_id} — {problem}")
                 if not cfg["enabled"]:
                     self.discovery.queue_unchecked(cfg["id"])
@@ -542,7 +564,7 @@ class Api(BaseHTTPRequestHandler):
 
     def receive_file(self, format_name):
         """Check the uploaded file's signature on its first piece and stream it into the file store."""
-        if format_name == "djvu" and not self.server.indexer.parser:
+        if format_name == "djvu" and not self.server.indexer.has_mineru():
             raise HttpError(422, "DjVu разбирается только через MinerU: задайте MINERU_URL.")
         body = self.request_chunks()
         first = next(body)
@@ -552,7 +574,7 @@ class Api(BaseHTTPRequestHandler):
 
     def extract_text(self, format_name, staged):
         """Text of a received file; empty for PDF and DjVu that MinerU will parse."""
-        if format_name in PARSED_FORMATS and self.server.indexer.parser:
+        if format_name in PARSED_FORMATS and self.server.indexer.has_mineru():
             return ""
         try:
             return extract(staged.read_bytes(), format_name)[0]
@@ -694,7 +716,7 @@ class Api(BaseHTTPRequestHandler):
                 self.send_json(indexer.discovery.queue(lid, aid), 202)
                 return
             if library_action[4] == "reparse":
-                if not indexer.parser or not catalog.visible(aid, lid) or not any(
+                if not indexer.has_mineru() or not catalog.visible(aid, lid) or not any(
                     catalog.attachment(aid, fmt) for fmt in PARSED_FORMATS
                 ):
                     raise HttpError(409, "Для повторного разбора нужны исходный файл и подключённый MinerU.")
@@ -893,7 +915,7 @@ def main():
         logging.warning("INDEXER_PASSWORD не задан, а сервис слушает %s. Проверка заголовка Host не защищает "
                         "от клиентов в сети: они могут прислать Host: localhost.", config.host)
     mineru_url = os.environ.get("MINERU_URL", "")
-    timeout = float(os.environ.get("MINERU_TIMEOUT_HOURS", "48")) * 3600
+    timeout = int(float(os.environ.get("MINERU_TIMEOUT_HOURS", "48")) * 3600)
     parser = MinerU(mineru_url, os.environ.get("MINERU_API_KEY", ""), os.environ.get("MINERU_TIER", ""),
                     timeout_seconds=timeout) if mineru_url else None
     indexer = Indexer(Catalog(config.data / "catalog.sqlite3"), parser=parser)
@@ -902,12 +924,15 @@ def main():
     worker.start()
     threading.Thread(target=indexer.discovery.run, daemon=True).start()
     threading.Thread(target=indexer.rag.run, args=(indexer.stop,), daemon=True).start()
-    queued = indexer.catalog.queue_unparsed_pdfs(mineru=parser is not None)
-    workers = max(1, int(os.environ.get("PARSE_WORKERS", "1"))) if parser else 1
+    mineru = indexer.has_mineru()
+    queued = indexer.catalog.queue_unparsed_pdfs(mineru=mineru)
+    workers = max(1, int(os.environ.get("PARSE_WORKERS", "1"))) if mineru else 1
     for _ in range(workers):
         threading.Thread(target=indexer.parse_loop, daemon=True).start()
-    if parser:
-        logging.info("PDF разбирает MinerU: %s, параллельно %s, поставлено в очередь %s", mineru_url, workers, queued)
+    if mineru:
+        endpoints = [endpoint["url"] for endpoint in indexer.rag.mineru_endpoints()] or [mineru_url]
+        logging.info("PDF разбирает MinerU: %s, параллельно %s, поставлено в очередь %s",
+                     ", ".join(endpoints), workers, queued)
     else:
         logging.info("pypdf извлекает текст из сохранённых PDF в фоновом режиме.")
     # The bind address, not server_name: a reverse-DNS name (e.g. kubernetes.docker.internal) fails the Host check.

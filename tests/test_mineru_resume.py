@@ -83,6 +83,19 @@ class ResumeTest(unittest.TestCase):
         with self.cat.connection() as db:
             return db.execute("SELECT COUNT(*) FROM mineru_tasks").fetchone()[0]
 
+    def test_profile_mineru_server_takes_precedence_and_disabled_profile_falls_back(self):
+        self.indexer.rag.save_settings({"profiles": [
+            {"base_url": "http://model/v1", "mineru_url": "http://mineru-profile:8001",
+             "mineru_model": "mineru2.5", "priority": 0}]})
+        client = self.indexer.mineru_client()
+        assert client is not None
+        self.assertEqual(client.url, "http://mineru-profile:8001")
+        self.assertIsNot(client, self.indexer.parser)
+        self.indexer.rag.save_settings({"profiles": [
+            {"base_url": "http://model/v1", "mineru_url": "http://mineru-profile:8001",
+             "mineru_model": "mineru2.5", "priority": 0, "enabled": False}]})
+        self.assertIs(self.indexer.mineru_client(), self.indexer.parser)
+
     def test_due_remote_task_precedes_submitting_another_file(self):
         aid, _ = self.cat.add_article(self.lib, standardized({"title": "Later file"}, {"kind": "openalex"}))
         digest = self.cat.files.save([b"%PDF-later"])

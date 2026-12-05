@@ -40,8 +40,8 @@ def read_model_profiles(data_dir, defaults):
             raise ValueError(f"Сервер {i} в файле настройки моделей должен быть объектом.")
         common = ("name", "enabled", "priority", "days", "timezone", "chat_mode", "max_tokens")
         if set(server).difference(common, {"address", "status", "active_hours", "concurrent_requests",
-                                           "response_model", "embedding_model", "api_key",
-                                           "embedding_concurrency", "chat_concurrency"}):
+                                           "response_model", "embedding_model", "api_key", "mineru_address",
+                                           "mineru_model", "embedding_concurrency", "chat_concurrency"}):
             raise ValueError(f"Сервер {i} в файле настройки моделей содержит неизвестные поля.")
         # A recorded online/offline status is observational. Availability is checked by real requests.
         hours = server.get("active_hours", "00:00-23:59")
@@ -54,7 +54,8 @@ def read_model_profiles(data_dir, defaults):
             start = end = ""
         profile = {key: server[key] for key in common if key in server}
         profile.update(base_url=server.get("address"), concurrency=server.get("concurrent_requests", 1),
-                       start=start, end=end)
+                       start=start, end=end, mineru_url=str(server.get("mineru_address", "")),
+                       mineru_model=str(server.get("mineru_model", "")))
         if "api_key" in server:
             profile["api_key"] = str(server["api_key"])
         for source_key, target_key, default in (("embedding_model", "embedding_model", embedding),

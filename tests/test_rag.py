@@ -250,6 +250,26 @@ class RagTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             clean_settings({"profiles":[{"base_url":"file:///path"}]})
 
+    def test_mineru_model_and_address_are_selected_by_priority_and_window(self):
+        settings = {"profiles": [
+            {"base_url": "http://model/v1", "mineru_url": "http://mineru-a:8001", "mineru_model": "mineru-a",
+             "priority": 5},
+            {"base_url": "http://model/v1", "mineru_url": "http://mineru-b:8001", "mineru_model": "mineru-b",
+             "priority": 1, "start": "10:00", "end": "11:00", "timezone": "UTC"},
+            {"base_url": "http://model/v1", "mineru_model": "without-service", "priority": 0},
+        ]}
+        saved = self.rag.save_settings(settings)
+        first = saved["profiles"][0]
+        self.assertEqual((first["mineru_url"], first["mineru_model"]), ("http://mineru-a:8001", "mineru-a"))
+        outside = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual([endpoint["url"] for endpoint in self.rag.mineru_endpoints(outside)],
+                         ["http://mineru-a:8001"])
+        inside = datetime(2026, 12, 6, 10, 30, tzinfo=timezone.utc)
+        self.assertEqual([endpoint["url"] for endpoint in self.rag.mineru_endpoints(inside)],
+                         ["http://mineru-b:8001", "http://mineru-a:8001"])
+        with self.assertRaises(ValueError):
+            clean_settings({"profiles": [{"base_url": "http://model/v1", "mineru_url": "file:///x"}]})
+
     def test_native_lmstudio_mode_is_explicit_and_bounded(self):
         self.settings["profiles"][0].update(chat_mode="lmstudio_fast",max_tokens=56)
         self.rag.save_settings(self.settings)

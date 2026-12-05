@@ -51,7 +51,7 @@ def main():
         worker = threading.Thread(target=indexer.supervise, daemon=True)
         worker.start()
         threading.Thread(target=indexer.discovery.run, daemon=True).start()
-        models = {"data": [{"id": "embed-fixture"}, {"id": "chat-fixture"},
+        models = {"data": [{"id": "embed-fixture"}, {"id": "chat-fixture"}, {"id": "mineru-fixture"},
                            *({"id": f"other-{index}"} for index in range(5))]}
         with patch("rag.http_json", return_value=models):
             with make_server("0.0.0.0", 8080, indexer, worker=worker) as server:

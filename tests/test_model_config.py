@@ -36,6 +36,17 @@ class ModelConfigTest(unittest.TestCase):
             self.assertEqual(rag.models(1), ["chosen"])
             self.assertEqual(http.call_args.args[:2], ("GET", backup["base_url"] + "/models"))
 
+    def test_mineru_server_fields_reach_the_profile(self):
+        self.file.write_text("""
+servers:
+  - name: "GPU"
+    address: "http://model/v1"
+    mineru_address: "http://mineru:8001"
+    mineru_model: "mineru2.5"
+""", encoding="utf-8")
+        profile = Rag(self.cat, "http://qdrant").settings()["profiles"][0]
+        self.assertEqual((profile["mineru_url"], profile["mineru_model"]), ("http://mineru:8001", "mineru2.5"))
+
     def test_saved_settings_take_precedence_after_restart_including_invalid_yaml(self):
         self.file.write_text("servers: []", encoding="utf-8")
         rag = Rag(self.cat, "http://qdrant")
