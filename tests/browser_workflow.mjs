@@ -87,7 +87,7 @@ try {
   await until(() => page(() => [...document.querySelectorAll(".server-model-select")].every(
     (select) => !select.hidden && select.options.length === 9)), "all visible model selectors with eight models");
   await page(() => {
-    for (const [role, picked] of [["embedding", "embed-fixture"], ["chat", "chat-fixture"],
+    for (const [role, picked] of [["embedding", "embed-fixture"],
                                   ["mineru", "mineru-fixture"]]) {
       const select = document.querySelector('[data-model-role="' + role + '"]');
       select.value = picked;
@@ -99,7 +99,7 @@ try {
   });
   assert.match(await page(() => document.querySelector("#model-routing-note").innerText), /missing-model.*нет включённого профиля/);
   assert.deepEqual(await page(() => [...document.querySelectorAll(".model-profile input[name$='_model']")]
-    .map((input) => input.value)), ["embed-fixture", "chat-fixture", "mineru-fixture"]);
+    .map((input) => input.value)), ["embed-fixture", "mineru-fixture"]);
   await page(() => document.querySelector("#models-dialog").close());
   await click("#welcome-create");
   await until(() => page(() => document.querySelector("#library-dialog").open), "library settings");

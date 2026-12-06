@@ -1302,22 +1302,20 @@ byId("embedding-model").addEventListener("input", refreshModelSuggestions);
 function addProfile(profile, savedIndex) {
   const row = byId("profile-template").content.firstElementChild.cloneNode(true);
   profile ||= {
-    name: "", base_url: "", embedding_model: "", chat_model: "", mineru_url: "", mineru_model: "",
+    name: "", base_url: "", embedding_model: "", mineru_url: "", mineru_model: "",
     mineru_api_key: "", mineru_tier: "", mineru_concurrency: 1,
     priority: 10, enabled: true,
-    concurrency: 1, chat_mode: "openai", max_tokens: 768,
+    concurrency: 1,
     days: [0, 1, 2, 3, 4, 5, 6], start: "", end: "", timezone: "Europe/Moscow",
   };
   const field = (key) => row.querySelector('[name="' + key + '"]');
-  for (const key of ["name", "base_url", "api_key", "embedding_model", "chat_model", "mineru_url", "mineru_model",
+  for (const key of ["name", "base_url", "api_key", "embedding_model", "mineru_url", "mineru_model",
     "mineru_api_key", "mineru_tier", "start", "end", "timezone", "priority", "concurrency",
-    "embedding_concurrency", "chat_concurrency"]) {
+    "embedding_concurrency"]) {
     field(key).value = profile[key] ?? (key === "concurrency" ? 1 : "");
   }
   field("mineru_concurrency").value = profile.mineru_concurrency ?? 1;
   field("enabled").checked = profile.enabled;
-  field("chat_mode").value = profile.chat_mode || "openai";
-  field("max_tokens").value = profile.max_tokens ?? 768;
   const days = row.querySelector(".days");
   ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].forEach((name, day) => {
     const label = make("label");
@@ -1386,14 +1384,13 @@ function readProfile(row) {
   const field = (key) => row.querySelector('[name="' + key + '"]');
   const profile = {
     enabled: field("enabled").checked, priority: Number(field("priority").value), concurrency: Number(field("concurrency").value),
-    chat_mode: field("chat_mode").value, max_tokens: Number(field("max_tokens").value),
     days: [...row.querySelectorAll(".days input:checked")].map((checkbox) => Number(checkbox.value)),
   };
-  for (const key of ["name", "base_url", "api_key", "embedding_model", "chat_model", "mineru_url", "mineru_model",
+  for (const key of ["name", "base_url", "api_key", "embedding_model", "mineru_url", "mineru_model",
     "mineru_api_key", "mineru_tier", "start", "end", "timezone"]) {
     profile[key] = field(key).value.trim();
   }
-  for (const key of ["embedding_concurrency", "chat_concurrency", "mineru_concurrency"]) {
+  for (const key of ["embedding_concurrency", "mineru_concurrency"]) {
     if (field(key).value) profile[key] = Number(field(key).value);
   }
   return profile;

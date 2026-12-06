@@ -93,7 +93,7 @@ class RoutingTest(unittest.TestCase):
         p = saved["profiles"][0]
         self.assertEqual((p["mineru_url"], p["mineru_model"], p["mineru_tier"], p["mineru_api_key"]),
                          ("http://mineru:8000", "MinerU2.5", "basic", "test-secret"))
-        self.assertEqual(self.version(), "3")
+        self.assertEqual(self.version(), "4")
         # The migrated configuration is the working one: the indexer sees it as configured and active.
         indexer = Indexer(self.cat)
         self.assertTrue(indexer.has_mineru())
@@ -110,7 +110,7 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(len(saved["profiles"]), 1)
         self.assertEqual(saved["profiles"][0]["mineru_url"], "http://mineru:8000")
         self.assertEqual(saved["profiles"][0]["mineru_model"], "MinerU2.5")
-        self.assertEqual(self.version(), "3")
+        self.assertEqual(self.version(), "4")
 
     def test_yaml_mineru_only_profile_imports_with_empty_base_url(self):
         config = Path(self.cat.path.parent) / "config.yaml"
@@ -134,7 +134,7 @@ class RoutingTest(unittest.TestCase):
             saved = Rag(self.cat, "").settings()
         self.assertEqual(len(saved["profiles"]), 32)
         self.assertEqual(saved["profiles"][0]["mineru_url"], "http://mineru:8000")
-        self.assertEqual(self.version(), "3")
+        self.assertEqual(self.version(), "4")
 
     def test_env_tier_and_key_migrate_without_a_new_url(self):
         legacy = {"qdrant_url": "", "embedding_model": "", "chat_model": "",
@@ -163,10 +163,10 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(len(saved["profiles"]), 1)
         self.assertEqual(saved["profiles"][0]["mineru_url"], "http://mineru:8000")
         self.assertEqual(saved["profiles"][0]["base_url"], "")
-        self.assertEqual(self.version(), "3")
+        self.assertEqual(self.version(), "4")
         # Such a profile must survive a save through the validator.
         Rag(self.cat, "").save_settings(saved)
-        self.assertEqual(self.version(), "3")
+        self.assertEqual(self.version(), "4")
 
     # --- A: configured vs active; outside the window the queue waits, pypdf does not run ---
 

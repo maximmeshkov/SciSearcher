@@ -330,8 +330,6 @@
         <label>API-ключ <input name="api_key" type="password" autocomplete="off" placeholder="Если сервер требует Bearer-токен" spellcheck="false"></label>
         <label>Модель эмбеддингов <input name="embedding_model" placeholder="Имя модели на сервере" spellcheck="false">
           <select class="server-model-select" data-model-role="embedding" aria-label="Выбрать модель эмбеддингов на сервере" hidden></select></label>
-        <label>Модель ответа <input name="chat_model" placeholder="Имя модели на сервере" spellcheck="false">
-          <select class="server-model-select" data-model-role="chat" aria-label="Выбрать модель ответа на сервере" hidden></select></label>
         <label>Адрес MinerU <input name="mineru_url" type="url" placeholder="http://gpu.lan:8001" spellcheck="false"></label>
         <label>Модель MinerU <input name="mineru_model" placeholder="Имя модели на сервере" spellcheck="false">
           <select class="server-model-select" data-model-role="mineru" aria-label="Выбрать модель MinerU на сервере" hidden></select></label>
@@ -352,22 +350,9 @@
         <label>Приоритет (0 — первый) <input type="number" name="priority" min="0" max="9999" step="1" required></label>
         <label>Одновременно на весь сервер <input type="number" name="concurrency" min="1" max="16" step="1" required></label>
         <label>На модель эмбеддингов <input type="number" name="embedding_concurrency" min="1" max="16" step="1"></label>
-        <label>На модель ответа <input type="number" name="chat_concurrency" min="1" max="16" step="1"></label>
         <label>Одновременно MinerU <input type="number" name="mineru_concurrency" min="1" max="16" step="1"></label>
       </div>
       <p class="secondary">Пустое поле модели использует общий лимит. Для каждого запроса действуют оба лимита. Выставь их по возможностям сервера: стандартный список моделей не сообщает лимиты.</p>
-      <details class="model-schedule">
-        <summary>Параметры генерации ответа</summary>
-        <div class="form-grid generation-fields">
-          <label>Протокол ответа
-            <select name="chat_mode">
-              <option value="openai">OpenAI-совместимый API</option>
-              <option value="lmstudio_fast">LM Studio без рассуждений</option>
-            </select>
-          </label>
-          <label>Лимит ответа, токенов <input type="number" name="max_tokens" min="32" max="4096" step="1" required></label>
-        </div>
-      </details>
       <details class="model-schedule">
         <summary>Расписание сервера</summary>
         <div class="days" role="group" aria-label="Дни начала работы"></div>

@@ -757,7 +757,7 @@ class Api(BaseHTTPRequestHandler):
                 raise HttpError(404, str(exc)) from exc
             self.send_json(result)
             return
-        library_action = re.fullmatch(r"/api/libraries/([1-9]\d*)/(resolve|rag/(?:ask|status|search)|articles/([1-9]\d*)/(exclude|restore|resolve|reparse))", path)
+        library_action = re.fullmatch(r"/api/libraries/([1-9]\d*)/(resolve|rag/(?:status|search)|articles/([1-9]\d*)/(exclude|restore|resolve|reparse))", path)
         if library_action:
             lid, action = int(library_action[1]), library_action[2]
             if not catalog.libraries(lid):
@@ -784,14 +784,12 @@ class Api(BaseHTTPRequestHandler):
             data = self.request_json()
             if not isinstance(data, dict):
                 raise ValueError("Нужен JSON-объект.")
-            if action in ("rag/ask","rag/search"):
+            if action == "rag/search":
                 question = text_field(data, "query", 4000)
                 limit = data.get("limit", 5)
                 if not question or type(limit) is not int or not 1 <= limit <= 12:
-                    raise ValueError("Введите вопрос и количество фрагментов от 1 до 12.")
-                result = (indexer.rag.ask(lid, question, limit, model=data.get("model")) if action == "rag/ask"
-                          else {"sources": indexer.rag.search(lid, question, limit)})
-                self.send_json(result)
+                    raise ValueError("Введите запрос и количество фрагментов от 1 до 12.")
+                self.send_json({"sources": indexer.rag.search(lid, question, limit)})
                 return
             if library_action[4] in ("exclude","restore"):
                 global_scope, purge = data.get("global_scope", False), data.get("purge", False)

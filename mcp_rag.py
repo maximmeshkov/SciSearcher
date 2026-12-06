@@ -30,10 +30,6 @@ CONTROL_TOOLS = [
      "inputSchema": schema({"library_id": ID}, ["library_id"])},
     {"name": "retry_open_pdfs", "description": "Queue a new search for open PDF copies. Specify article_id to check one article.",
      "inputSchema": schema({"library_id": ID, "article_id": ID}, ["library_id"])},
-    {"name": "ask_library", "description": "Answer a research question using indexed passages and return citations.",
-     "inputSchema": schema({"library_id": ID, "query": {"type": "string", "minLength": 1, "maxLength": 4000},
-                            "limit": {"type": "integer", "minimum": 1, "maximum": 12},
-                            "model": {"type": "string", "maxLength": 200}}, ["library_id", "query"])},
 ]
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 
@@ -86,8 +82,6 @@ def dispatch(rag, request, *, indexer=None):
             result = rag.search(**args)
         elif name == "read_article":
             result = rag.read(**args)
-        elif name == "ask_library":
-            result = rag.ask(**args)
         elif name == "list_sources":
             result = source_specs()
         elif name == "collection_status":

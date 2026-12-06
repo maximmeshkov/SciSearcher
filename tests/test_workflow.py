@@ -231,7 +231,7 @@ class WorkflowTest(unittest.TestCase):
 
         library = self.add_library("RF", ["load-pull"], [{"kind": "openalex"}], enabled=False)
         names = {item["name"] for item in rpc("tools/list")["result"]["tools"]}
-        self.assertTrue({"list_sources", "start_collection", "collection_status", "retry_open_pdfs", "ask_library"} <= names)
+        self.assertTrue({"list_sources", "start_collection", "collection_status", "retry_open_pdfs"} <= names)
         self.assertEqual(rpc("initialize", protocolVersion="2025-11-25")["result"]["serverInfo"]["version"],
                          self.request("/api/info")["version"])
         self.assertEqual(tool("start_collection", library_id=library)["status"], "queued")

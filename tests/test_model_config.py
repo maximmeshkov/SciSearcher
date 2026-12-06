@@ -27,11 +27,10 @@ class ModelConfigTest(unittest.TestCase):
         cfg = rag.settings()
         self.assertEqual(cfg["qdrant_url"], "http://qdrant")
         first, backup = cfg["profiles"]
-        self.assertEqual((first["embedding_model"], first["chat_model"]), (cfg["embedding_model"], cfg["chat_model"]))
+        self.assertEqual(first["embedding_model"], cfg["embedding_model"])
         self.assertTrue(in_window(first, datetime(2026, 11, 30, 23, tzinfo=timezone.utc)))
         self.assertFalse(in_window(first, datetime(2026, 11, 30, 10, tzinfo=timezone.utc)))
-        self.assertEqual((backup["priority"], backup["concurrency"], backup["chat_model"], backup["start"]),
-                         (20, 2, "another-chat-model", ""))
+        self.assertEqual((backup["priority"], backup["concurrency"], backup["start"]), (20, 2, ""))
         with patch("rag.http_json", return_value={"data": [{"id": "chosen"}]}) as http:
             self.assertEqual(rag.models(1), ["chosen"])
             self.assertEqual(http.call_args.args[:2], ("GET", backup["base_url"] + "/models"))
@@ -52,10 +51,10 @@ servers:
         rag = Rag(self.cat, "http://qdrant")
         cfg = rag.settings()
         self.assertEqual(cfg["profiles"], [])
-        cfg["chat_model"] = "from-ui"
+        cfg["embedding_model"] = "from-ui"
         rag.save_settings(cfg)
         self.file.write_text("!!python/object/apply:builtins.print ['untrusted']", encoding="utf-8")
-        self.assertEqual(Rag(self.cat, "http://qdrant").settings()["chat_model"], "from-ui")
+        self.assertEqual(Rag(self.cat, "http://qdrant").settings()["embedding_model"], "from-ui")
 
     def test_explicit_missing_file_and_invalid_input_fall_back_to_defaults(self):
         def drop_row():
@@ -83,10 +82,6 @@ servers:
                         "SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone())
 
     def test_last_observed_status_does_not_permanently_disable_a_server(self):
-        self.file.write_text("servers:\n  - address: http://example.test/v1\n    status: offline\n"
-                             "    response_model: use_default\n", encoding="utf-8")
-        with patch.dict(os.environ, {"RAG_CHAT_MODEL": "env-model"}):
-            cfg = Rag(self.cat).settings()
-            self.assertEqual(cfg["chat_model"], "env-model")
-            self.assertEqual(cfg["profiles"][0]["chat_model"], "env-model")
-            self.assertTrue(cfg["profiles"][0]["enabled"])
+        self.file.write_text("servers:\n  - address: http://example.test/v1\n    status: offline\n", encoding="utf-8")
+        cfg = Rag(self.cat).settings()
+        self.assertTrue(cfg["profiles"][0]["enabled"])

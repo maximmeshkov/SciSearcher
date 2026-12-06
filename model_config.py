@@ -25,7 +25,7 @@ def read_model_profiles(data_dir, defaults):
 
     if not isinstance(config, dict) or not isinstance(config.get("servers"), list):
         raise ValueError("Файл настройки моделей должен содержать список servers.")
-    if set(config) - {"version", "servers", "default_embedding_model", "default_response_model"}:
+    if set(config) - {"version", "servers", "default_embedding_model"}:
         raise ValueError("Файл настройки моделей содержит неизвестные поля.")
     if str(config.get("version", "1.0")) not in ("1", "1.0"):
         raise ValueError("Неподдерживаемая версия файла настройки моделей.")
@@ -33,16 +33,15 @@ def read_model_profiles(data_dir, defaults):
         raise ValueError("В файле настройки моделей допускается до 32 серверов.")
 
     embedding = config.get("default_embedding_model", defaults["embedding_model"])
-    chat = config.get("default_response_model", defaults["chat_model"])
     profiles = []
     for i, server in enumerate(config["servers"], 1):
         if not isinstance(server, dict):
             raise ValueError(f"Сервер {i} в файле настройки моделей должен быть объектом.")
-        common = ("name", "enabled", "priority", "days", "timezone", "chat_mode", "max_tokens")
+        common = ("name", "enabled", "priority", "days", "timezone")
         if set(server).difference(common, {"address", "status", "active_hours", "concurrent_requests",
-                                           "response_model", "embedding_model", "api_key", "mineru_address",
+                                           "embedding_model", "api_key", "mineru_address",
                                            "mineru_model", "mineru_api_key", "mineru_tier", "mineru_concurrency",
-                                           "embedding_concurrency", "chat_concurrency"}):
+                                           "embedding_concurrency"}):
             raise ValueError(f"Сервер {i} в файле настройки моделей содержит неизвестные поля.")
         # A recorded online/offline status is observational. Availability is checked by real requests.
         hours = server.get("active_hours", "00:00-23:59")
@@ -59,12 +58,11 @@ def read_model_profiles(data_dir, defaults):
                        mineru_model=str(server.get("mineru_model", "")))
         if "api_key" in server:
             profile["api_key"] = str(server["api_key"])
-        for source_key, target_key, default in (("embedding_model", "embedding_model", embedding),
-                                                 ("response_model", "chat_model", chat)):
+        for source_key, target_key, default in (("embedding_model", "embedding_model", embedding),):
             value = server.get(source_key, "use_default")
             profile[target_key] = default if value == "use_default" else value
         profile.update({key: server[key] for key in
-                        ("embedding_concurrency", "chat_concurrency", "mineru_api_key", "mineru_tier",
+                        ("embedding_concurrency", "mineru_api_key", "mineru_tier",
                          "mineru_concurrency") if key in server})
         profiles.append(profile)
-    return {"embedding_model": embedding, "chat_model": chat, "profiles": profiles}
+    return {"embedding_model": embedding, "profiles": profiles}
