@@ -184,7 +184,8 @@ class ParseQueueTest(unittest.TestCase):
         self.assertEqual(self.catalog.next_parse(), (old, "pdf", self.file(b"%PDF-1.4")))
         self.assertEqual(self.parse_state(old)["status"], "parsing")
         self.assertEqual(self.catalog.queue_unparsed_pdfs(), 0)
-        self.assertEqual(self.parse_state(old)["status"], "pending")
+        # A refill must not reset an in-flight claim: 'parsing' stays until the worker finishes it.
+        self.assertEqual(self.parse_state(old)["status"], "parsing")
 
     def test_merging_a_queued_duplicate_moves_its_queue_entry(self):
         survivor = self.add(doi="10.1234/merged")

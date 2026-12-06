@@ -23,7 +23,7 @@ from pypdf import PdfReader
 from catalog import Catalog, content_kind, normalize, normalize_doi, now
 from documents import chunks, djvu_to_pdf, extract, from_mineru, has_signature, pdf_page_png
 from discovery import Discovery
-from mineru import MinerU
+from mineru import MinerU, MinerUHTTPError
 from rag import Rag, RagUnavailable
 from sources import allows_abstract_export, fetch_pages, get_bytes, lookup_publication, pdf_error, resolved_pdf, source_specs
 from sources.browser import valid_template
@@ -205,47 +205,90 @@ class Indexer:
         self.page_slots = threading.BoundedSemaphore(2)
         self.rag = Rag(catalog)
         self._mineru_clients = {}
+        self._parse_slots = {}
+        self._parse_slots_lock = threading.Lock()
+        self._settings_lock = threading.Lock()
 
     def mineru_client(self):
-        """MinerU client of the first enabled profile inside its window, or the environment fallback."""
+        """Client of the first active endpoint, or the explicitly supplied parser."""
         endpoints = self.rag.mineru_endpoints()
-        if endpoints:
-            endpoint = endpoints[0]
-            tier = os.environ.get("MINERU_TIER", "")
-            key = (endpoint["url"], tier)
-            client = self._mineru_clients.get(key)
-            if client is None:
-                timeout = int(float(os.environ.get("MINERU_TIMEOUT_HOURS", "48")) * 3600)
-                client = MinerU(endpoint["url"], "", tier, timeout_seconds=timeout)
-                self._mineru_clients[key] = client
-            return client
-        return self.parser
+        return self._client_for(endpoints[0]) if endpoints else self.parser
+
+    def _client_for(self, endpoint):
+        """One cached client per (url, tier, key); the profile key and tier travel with it."""
+        key = (endpoint["url"], endpoint.get("tier", ""), endpoint.get("api_key", ""))
+        client = self._mineru_clients.get(key)
+        if client is None:
+            timeout = int(float(os.environ.get("MINERU_TIMEOUT_HOURS", "48")) * 3600)
+            client = MinerU(key[0], key[2], key[1], timeout_seconds=timeout)
+            self._mineru_clients[key] = client
+        return client
 
     def has_mineru(self):
-        """Whether any MinerU server is configured: an environment URL or an enabled profile."""
+        """MinerU is configured: a parser was passed in or any enabled profile has an address,
+        even outside its window. Used by store_pdf/receive_file/reparse to queue instead of pypdf."""
+        return self.parser is not None or any(
+            p.get("enabled") and p.get("mineru_url") for p in self.rag.settings()["profiles"])
+
+    def mineru_active(self):
+        """MinerU is active now: a parser or an enabled profile inside its window."""
         return self.parser is not None or bool(self.rag.mineru_endpoints())
 
+    def refresh_parse_queue(self):
+        """Refill the queue after a settings change and wake the worker, without touching 'parsing'."""
+        queued = self.catalog.queue_unparsed_pdfs(mineru=self.has_mineru())
+        self.parse_wake.set()
+        return queued
+
     def parse_next(self):
-        """Extract one unread PDF locally, or advance one PDF/DjVu job on the selected MinerU server."""
-        parser = self.mineru_client()
-        if parser is None:
-            item = self.catalog.next_pypdf()
-            if not item:
-                return False
-            article_id, digest = item
-            try:
-                text, _ = extract(self.catalog.files.path(digest).read_bytes(), "pdf")
-            except ValueError as error:
-                self.catalog.save_pypdf(article_id, digest, "", str(error))
-            except OSError as error:
-                self.catalog.save_pypdf(article_id, digest, "", str(error), retry_read=True)
-            else:
-                self.catalog.save_pypdf(article_id, digest, text)
-            return True
-        remote = isinstance(parser, MinerU)
-        item = self.catalog.next_parse(server=parser.url, tier=parser.tier) if remote else self.catalog.next_parse()
-        if item is None:
+        """Extract one unread PDF locally, or advance one PDF/DjVu job on an active MinerU server.
+
+        A configured but currently inactive MinerU leaves PDFs in the queue instead of pypdf.
+        Endpoints are tried by priority; an empty queue on A does not hide work owned by B."""
+        endpoints = self.rag.mineru_endpoints()
+        if endpoints:
+            active_servers = {endpoint["url"] for endpoint in endpoints}
+            for endpoint in endpoints:
+                url = endpoint["url"]
+                limit = max(1, int(endpoint.get("concurrency", 1)))
+                with self._parse_slots_lock:
+                    if self._parse_slots.get(url, 0) >= limit:
+                        continue
+                    self._parse_slots[url] = self._parse_slots.get(url, 0) + 1
+                try:
+                    outcome = self._parse_endpoint(self._client_for(endpoint), active_servers)
+                finally:
+                    with self._parse_slots_lock:
+                        self._parse_slots[url] = max(0, self._parse_slots.get(url, 1) - 1)
+                if outcome in ("done", "failed"):
+                    return True
             return False
+        if self.parser is not None:
+            outcome = self._parse_endpoint(self.parser)
+            return outcome in ("done", "failed")
+        if self.has_mineru():
+            return False  # configured, window closed: the queue waits for the active profile
+        item = self.catalog.next_pypdf()
+        if not item:
+            return False
+        article_id, digest = item
+        try:
+            text, _ = extract(self.catalog.files.path(digest).read_bytes(), "pdf")
+        except ValueError as error:
+            self.catalog.save_pypdf(article_id, digest, "", str(error))
+        except OSError as error:
+            self.catalog.save_pypdf(article_id, digest, "", str(error), retry_read=True)
+        else:
+            self.catalog.save_pypdf(article_id, digest, text)
+        return True
+
+    def _parse_endpoint(self, parser, active_servers=None):
+        """One attempt on one client: done, empty, retry (service down) or failed (article error)."""
+        remote = hasattr(parser, "parse_queued")
+        item = (self.catalog.next_parse(server=parser.url, tier=parser.tier, active_servers=active_servers)
+                if remote else self.catalog.next_parse())
+        if item is None:
+            return "empty"
         article_id, format_name, digest = item
         source = self.catalog.files.path(digest)
         try:
@@ -260,21 +303,29 @@ class Indexer:
                 if remote:
                     prepared = parser.parse_queued(pdf_path, name, self.catalog, article_id, digest,
                                                     prepare=from_mineru)
-                    if prepared is None:
-                        self.catalog.resume_parse_later(article_id, digest)
-                        return True
                 else:
                     prepared = from_mineru(*parser.parse(pdf_path(), name))
         except ConnectionError as error:
             logging.warning("%s Статья %s вернётся в очередь.", error, article_id)
             self.catalog.resume_parse_later(article_id, digest)
-            return False
+            return "retry"  # service down: another active endpoint may still take it
+        except MinerUHTTPError as error:
+            if error.status in (401, 403, 429) or 500 <= error.status < 600:
+                logging.warning("MinerU статья %s, пробуем следующий сервер: %s", article_id, error)
+                self.catalog.resume_parse_later(article_id, digest)
+                return "retry"
+            logging.warning("Разбор статьи %s не удался: %s", article_id, error)
+            self.catalog.parse_failed(article_id, str(error)[:300], expected_digest=digest)
+            return "failed"
         except Exception as error:
             logging.warning("Разбор статьи %s не удался: %s", article_id, error)
             self.catalog.parse_failed(article_id, str(error)[:300], expected_digest=digest)
-            return True
+            return "failed"
+        if prepared is None:
+            self.catalog.resume_parse_later(article_id, digest)
+            return "done"
         self.catalog.save_parsed(article_id, prepared, expected_digest=digest)
-        return True
+        return "done"
 
     def parse_loop(self):
         """Worker thread: parse queued PDFs one at a time while the service runs."""
@@ -565,7 +616,7 @@ class Api(BaseHTTPRequestHandler):
     def receive_file(self, format_name):
         """Check the uploaded file's signature on its first piece and stream it into the file store."""
         if format_name == "djvu" and not self.server.indexer.has_mineru():
-            raise HttpError(422, "DjVu разбирается только через MinerU: задайте MINERU_URL.")
+            raise HttpError(422, "DjVu разбирается только через MinerU: задайте адрес MinerU в профиле настроек.")
         body = self.request_chunks()
         first = next(body)
         if not has_signature(format_name, first):
@@ -664,8 +715,13 @@ class Api(BaseHTTPRequestHandler):
         if path == "/mcp":
             raise HttpError(405, "Для MCP используйте POST.")
         if path == "/api/rag/settings" and method in ("GET", "PUT"):
-            settings = indexer.rag.settings() if method == "GET" else indexer.rag.save_settings(self.request_json())
-            self.send_json(settings)
+            if method == "GET":
+                self.send_json(indexer.rag.settings())
+                return
+            with indexer._settings_lock:
+                indexer.rag.save_settings(self.request_json())
+                indexer.refresh_parse_queue()  # новые PDF в очередь, worker просыпается; 'parsing' не трогаем
+            self.send_json(indexer.rag.settings())
             return
         profiles = re.fullmatch(r"/api/rag/profiles/(\d{1,2})/models", path)
         if method == "GET" and profiles:
@@ -720,6 +776,7 @@ class Api(BaseHTTPRequestHandler):
                     catalog.attachment(aid, fmt) for fmt in PARSED_FORMATS
                 ):
                     raise HttpError(409, "Для повторного разбора нужны исходный файл и подключённый MinerU.")
+                catalog.forget_parse_tasks(aid)
                 catalog.queue_parse(aid)
                 indexer.parse_wake.set()
                 self.send_json({"queued": 1}, 202)
@@ -914,11 +971,8 @@ def main():
     if not password and config.host not in ("127.0.0.1", "localhost", "::1"):
         logging.warning("INDEXER_PASSWORD не задан, а сервис слушает %s. Проверка заголовка Host не защищает "
                         "от клиентов в сети: они могут прислать Host: localhost.", config.host)
-    mineru_url = os.environ.get("MINERU_URL", "")
-    timeout = int(float(os.environ.get("MINERU_TIMEOUT_HOURS", "48")) * 3600)
-    parser = MinerU(mineru_url, os.environ.get("MINERU_API_KEY", ""), os.environ.get("MINERU_TIER", ""),
-                    timeout_seconds=timeout) if mineru_url else None
-    indexer = Indexer(Catalog(config.data / "catalog.sqlite3"), parser=parser)
+    mineru_url = os.environ.get("MINERU_URL", "")  # только для сообщения в журнале; рабочий источник — профиль
+    indexer = Indexer(Catalog(config.data / "catalog.sqlite3"))  # parser=None: env-парсер больше не создаётся
     worker = threading.Thread(target=indexer.supervise, daemon=True)
     server = make_server(config.host, config.port, indexer, password, worker=worker)
     worker.start()

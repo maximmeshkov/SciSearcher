@@ -61,7 +61,8 @@
         <div class="library-stats" role="group" aria-label="Показать статьи по статусу">
           <button type="button" class="stat" data-scope="all"><strong id="stat-articles">—</strong>Все статьи</button>
           <button type="button" class="stat" data-scope="full_text"><strong id="stat-full-text">—</strong>Извлечённые тексты</button>
-          <button type="button" class="stat" id="indexed-stat"><strong id="stat-indexed">—</strong>В Qdrant</button>
+          <div class="stat" id="indexed-stat"><strong id="stat-indexed">—</strong>В Qdrant</div>
+          <p id="index-note" class="index-note" role="status" hidden></p>
           <button type="button" class="stat" data-scope="metadata_only"><strong id="stat-metadata">—</strong>Без полного текста</button>
           <button type="button" class="stat" data-scope="pdf"><strong id="stat-pdf">—</strong>С локальным файлом</button>
         </div>
@@ -283,23 +284,6 @@
     </form>
   </dialog>
 
-  <dialog id="reader-dialog" aria-labelledby="reader-title">
-    <header class="dialog-heading"><h2 id="reader-title">Источник</h2>
-      <button type="button" class="button button-icon" data-close="reader-dialog" aria-label="Закрыть">×</button></header>
-    <p id="reader-page" class="secondary"></p>
-    <div class="reader-controls" role="group" aria-label="Как показать источник">
-      <button class="button" id="reader-image-button" type="button" hidden>Страница оригинала</button>
-      <button class="button" id="reader-text-button" type="button">Извлечённый текст</button>
-      <button class="button" id="reader-pdf-button" type="button" hidden>Оригинал PDF</button>
-      <a id="reader-link" class="text-button" target="_blank" rel="noopener" hidden>Открыть PDF в новой вкладке ↗</a>
-    </div>
-    <p id="reader-status" class="secondary" role="status"></p>
-    <div id="reader-extracted" class="reader-extracted"></div>
-    <button id="reader-more" class="button" type="button" hidden>Следующие фрагменты</button>
-    <img id="reader-image" alt="" hidden>
-    <iframe id="reader-frame" title="Исходный PDF" hidden></iframe>
-  </dialog>
-
   <dialog id="models-dialog" aria-labelledby="models-heading">
     <header class="dialog-heading"><h2 id="models-heading">Модели и индексация</h2>
       <button type="button" class="button button-icon" data-close="models-dialog" aria-label="Закрыть">×</button></header>
@@ -344,7 +328,7 @@
       </div>
       <div class="form-grid">
         <label>Название <input name="name" required placeholder="Рабочая станция"></label>
-        <label>Адрес API <input name="base_url" type="url" required placeholder="http://gpu.lan:8000/v1" spellcheck="false"></label>
+        <label>Адрес API <input name="base_url" type="url" placeholder="http://gpu.lan:8000/v1" spellcheck="false"></label>
         <label>API-ключ <input name="api_key" type="password" autocomplete="off" placeholder="Если сервер требует Bearer-токен" spellcheck="false"></label>
         <label>Модель эмбеддингов <input name="embedding_model" placeholder="Имя модели на сервере" spellcheck="false">
           <select class="server-model-select" data-model-role="embedding" aria-label="Выбрать модель эмбеддингов на сервере" hidden></select></label>
@@ -353,6 +337,16 @@
         <label>Адрес MinerU <input name="mineru_url" type="url" placeholder="http://gpu.lan:8001" spellcheck="false"></label>
         <label>Модель MinerU <input name="mineru_model" placeholder="Имя модели на сервере" spellcheck="false">
           <select class="server-model-select" data-model-role="mineru" aria-label="Выбрать модель MinerU на сервере" hidden></select></label>
+        <label>Ключ MinerU <input name="mineru_api_key" type="password" autocomplete="off" placeholder="Если MinerU требует Bearer-токен" spellcheck="false"></label>
+        <label>Tier MinerU
+          <select name="mineru_tier">
+            <option value="">Автоматически</option>
+            <option value="flash">flash</option>
+            <option value="basic">basic</option>
+            <option value="standard">standard</option>
+            <option value="advanced">advanced</option>
+          </select>
+        </label>
       </div>
       <div class="profile-discovery"><button class="button discover-models" type="button">Получить список моделей</button>
         <span class="secondary discovered-models" role="status"></span></div>
@@ -361,6 +355,7 @@
         <label>Одновременно на весь сервер <input type="number" name="concurrency" min="1" max="16" step="1" required></label>
         <label>На модель эмбеддингов <input type="number" name="embedding_concurrency" min="1" max="16" step="1"></label>
         <label>На модель ответа <input type="number" name="chat_concurrency" min="1" max="16" step="1"></label>
+        <label>Одновременно MinerU <input type="number" name="mineru_concurrency" min="1" max="16" step="1"></label>
       </div>
       <p class="secondary">Пустое поле модели использует общий лимит. Для каждого запроса действуют оба лимита. Выставь их по возможностям сервера: стандартный список моделей не сообщает лимиты.</p>
       <details class="model-schedule">

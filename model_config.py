@@ -41,7 +41,8 @@ def read_model_profiles(data_dir, defaults):
         common = ("name", "enabled", "priority", "days", "timezone", "chat_mode", "max_tokens")
         if set(server).difference(common, {"address", "status", "active_hours", "concurrent_requests",
                                            "response_model", "embedding_model", "api_key", "mineru_address",
-                                           "mineru_model", "embedding_concurrency", "chat_concurrency"}):
+                                           "mineru_model", "mineru_api_key", "mineru_tier", "mineru_concurrency",
+                                           "embedding_concurrency", "chat_concurrency"}):
             raise ValueError(f"Сервер {i} в файле настройки моделей содержит неизвестные поля.")
         # A recorded online/offline status is observational. Availability is checked by real requests.
         hours = server.get("active_hours", "00:00-23:59")
@@ -53,7 +54,7 @@ def read_model_profiles(data_dir, defaults):
         if hours == "00:00-23:59":
             start = end = ""
         profile = {key: server[key] for key in common if key in server}
-        profile.update(base_url=server.get("address"), concurrency=server.get("concurrent_requests", 1),
+        profile.update(base_url=str(server.get("address") or ""), concurrency=server.get("concurrent_requests", 1),
                        start=start, end=end, mineru_url=str(server.get("mineru_address", "")),
                        mineru_model=str(server.get("mineru_model", "")))
         if "api_key" in server:
@@ -62,6 +63,8 @@ def read_model_profiles(data_dir, defaults):
                                                  ("response_model", "chat_model", chat)):
             value = server.get(source_key, "use_default")
             profile[target_key] = default if value == "use_default" else value
-        profile.update({key: server[key] for key in ("embedding_concurrency", "chat_concurrency") if key in server})
+        profile.update({key: server[key] for key in
+                        ("embedding_concurrency", "chat_concurrency", "mineru_api_key", "mineru_tier",
+                         "mineru_concurrency") if key in server})
         profiles.append(profile)
     return {"embedding_model": embedding, "chat_model": chat, "profiles": profiles}

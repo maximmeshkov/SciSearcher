@@ -1094,9 +1094,31 @@ function updateScopeControls(library) {
 
 function resetResearch() {
   byId("stat-indexed").textContent = "—";
+  byId("stat-indexed").title = "";
+  show(byId("index-note"), "");
   byId("connect-index").hidden = true;
   byId("discovery-status").textContent = "Поиск доступных копий для статей библиотеки.";
   show(byId("run-download-status"), "");
+}
+
+const indexStateLabels = {
+  indexing: "идёт индексация",
+  waiting: "ожидание доступного сервера моделей",
+};
+
+function renderIndexNote(result) {
+  // Hidden when everything is fine: Qdrant not configured and no error, or indexing complete cleanly.
+  if ((result.state === "unconfigured" && !result.last_error) || (result.state === "idle" && !result.last_error)) {
+    show(byId("index-note"), "");
+    return;
+  }
+  const parts = [];
+  if (result.last_error) parts.push(result.last_error);
+  else if (indexStateLabels[result.state]) parts.push(indexStateLabels[result.state]);
+  if (Number.isInteger(result.pending) && result.pending > 0 && result.state === "indexing") {
+    parts.push("в очереди " + numberFormat.format(result.pending));
+  }
+  show(byId("index-note"), parts.join(" · "), result.last_error ? "index-note error" : "index-note");
 }
 
 async function loadIndexStatus() {
@@ -1108,6 +1130,7 @@ async function loadIndexStatus() {
     if (libraryId !== state.id || request !== state.statusRequest) return;
     byId("stat-indexed").textContent = Number.isInteger(result.indexed) ? numberFormat.format(result.indexed) : "—";
     byId("connect-index").hidden = result.qdrant_url !== "";
+    renderIndexNote(result);
     const discovery = result.discovery;
     if (discovery) {
       const counters = [
@@ -1232,74 +1255,6 @@ async function resolveFullText(article) {
   }
 }
 
-let reader = null;
-
-function readerMode(mode) {
-  if (!reader) return;
-  reader.mode = mode;
-  for (const key of ["text", "pdf", "image"]) {
-    byId("reader-" + key + "-button").setAttribute("aria-pressed", String(mode === key));
-  }
-  byId("reader-frame").hidden = mode !== "pdf";
-  byId("reader-extracted").hidden = mode !== "text";
-  byId("reader-image").hidden = mode !== "image";
-  byId("reader-more").hidden = mode !== "text" || reader.offset === null;
-  if (mode === "pdf" && !byId("reader-frame").hasAttribute("src")) byId("reader-frame").src = reader.pdf;
-  show(byId("reader-status"), mode === "text" ? reader.status : "");
-}
-
-async function loadReaderText(append = false) {
-  const current = reader;
-  const query = new URLSearchParams({ offset: append ? current.offset : 0 });
-  if (current.page) query.set("page", current.page);
-  byId("reader-more").disabled = true;
-  try {
-    const response = await api(scopedArticlePath(current.library, current.source.article_id) + "/passages?" + query);
-    if (current !== reader) return;
-    const target = byId("reader-extracted");
-    if (!append) target.replaceChildren();
-    for (const part of response.passages) {
-      if (!current.page && part.page) target.append(make("h3", "", "Страница " + part.page));
-      target.append(make("p", "", part.text));
-    }
-    current.offset = response.next_offset;
-    current.status = target.childElementCount ? "" : "Текст для этой страницы не извлечён.";
-  } catch (error) {
-    if (current !== reader) return;
-    current.status = "Не удалось получить текст. " + error.message;
-  } finally {
-    if (current === reader) {
-      byId("reader-more").disabled = false;
-      readerMode(current.mode);
-    }
-  }
-}
-
-function openSource(source) {
-  const page = Number.isSafeInteger(source.page) && source.page > 0 ? source.page : null;
-  const pdf = source.pdf_url ? articlePath(source.article_id) + "/pdf?inline=1" + (page ? "#page=" + page : "") : "";
-  const image = page && source.page_image_url ? articlePath(source.article_id) + "/pages/" + page + ".png" : "";
-  reader = { source, library: state.id, page, pdf, offset: null, status: "Загружаем текст источника…" };
-  byId("reader-title").textContent = source.title || "Источник";
-  byId("reader-page").textContent = [page && "Страница " + numberFormat.format(page), source.section,
-    source.doi && "DOI " + source.doi].filter(Boolean).join(" · ");
-  const original = byId("reader-link");
-  original.hidden = !pdf;
-  if (pdf) original.href = pdf;
-  else original.removeAttribute("href");
-  byId("reader-pdf-button").hidden = !pdf;
-  byId("reader-image-button").hidden = !image;
-  byId("reader-frame").removeAttribute("src");
-  byId("reader-extracted").replaceChildren(make("p", "", source.text));
-  if (image) {
-    byId("reader-image").alt = "Страница " + page + " оригинала статьи";
-    byId("reader-image").src = image;
-  }
-  readerMode(image ? "image" : "text");
-  modal("reader-dialog");
-  void loadReaderText();
-}
-
 async function reparseArticle() {
   const article = state.article;
   if (!article) return;
@@ -1354,15 +1309,18 @@ function addProfile(profile, savedIndex) {
   const row = byId("profile-template").content.firstElementChild.cloneNode(true);
   profile ||= {
     name: "", base_url: "", embedding_model: "", chat_model: "", mineru_url: "", mineru_model: "",
+    mineru_api_key: "", mineru_tier: "", mineru_concurrency: 1,
     priority: 10, enabled: true,
     concurrency: 1, chat_mode: "openai", max_tokens: 768,
     days: [0, 1, 2, 3, 4, 5, 6], start: "", end: "", timezone: "Europe/Moscow",
   };
   const field = (key) => row.querySelector('[name="' + key + '"]');
   for (const key of ["name", "base_url", "api_key", "embedding_model", "chat_model", "mineru_url", "mineru_model",
-    "start", "end", "timezone", "priority", "concurrency", "embedding_concurrency", "chat_concurrency"]) {
+    "mineru_api_key", "mineru_tier", "start", "end", "timezone", "priority", "concurrency",
+    "embedding_concurrency", "chat_concurrency"]) {
     field(key).value = profile[key] ?? (key === "concurrency" ? 1 : "");
   }
+  field("mineru_concurrency").value = profile.mineru_concurrency ?? 1;
   field("enabled").checked = profile.enabled;
   field("chat_mode").value = profile.chat_mode || "openai";
   field("max_tokens").value = profile.max_tokens ?? 768;
@@ -1438,10 +1396,10 @@ function readProfile(row) {
     days: [...row.querySelectorAll(".days input:checked")].map((checkbox) => Number(checkbox.value)),
   };
   for (const key of ["name", "base_url", "api_key", "embedding_model", "chat_model", "mineru_url", "mineru_model",
-    "start", "end", "timezone"]) {
+    "mineru_api_key", "mineru_tier", "start", "end", "timezone"]) {
     profile[key] = field(key).value.trim();
   }
-  for (const key of ["embedding_concurrency", "chat_concurrency"]) {
+  for (const key of ["embedding_concurrency", "chat_concurrency", "mineru_concurrency"]) {
     if (field(key).value) profile[key] = Number(field(key).value);
   }
   return profile;
@@ -1506,20 +1464,6 @@ byId("add-profile").addEventListener("click", () => addProfile().querySelector('
 for (const button of document.querySelectorAll(".stat[data-scope]")) {
   button.addEventListener("click", () => selectScope(button.dataset.scope));
 }
-for (const mode of ["text", "pdf", "image"]) {
-  byId("reader-" + mode + "-button").addEventListener("click", () => readerMode(mode));
-}
-byId("reader-image").addEventListener("error", () => {
-  if (!reader) return;
-  byId("reader-image-button").hidden = true;
-  readerMode("text");
-});
-byId("reader-more").addEventListener("click", () => { if (reader?.offset != null) void loadReaderText(true); });
-byId("reader-dialog").addEventListener("close", () => {
-  reader = null;
-  byId("reader-frame").removeAttribute("src");
-  byId("reader-image").removeAttribute("src");
-});
 byId("exclude-article").addEventListener("click", () => showExclusion(state.article));
 byId("exclusion-dialog").addEventListener("close", () => { state.exclusion = null; });
 byId("purge-files").addEventListener("change", (event) => {

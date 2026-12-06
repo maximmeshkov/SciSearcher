@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import os
@@ -394,6 +395,112 @@ class RagTest(unittest.TestCase):
             self.rag.models(0)
             self.rag.models(1)
         self.assertEqual(self.services.auth[-2:], ["Bearer server-a", "Bearer server-b"])
+
+    def test_settings_row_missing_imports_config_yaml_and_persists_it(self):
+        (self.cat.path.parent / "config.yaml").write_text(
+            "servers:\n  - name: GPU\n    address: http://gpu/v1\n    response_model: gpu-chat\n"
+            "    embedding_model: gpu-embed\n", encoding="utf-8")
+        def drop_row():
+            with self.cat.connection(write=True) as db:
+                db.execute("DELETE FROM catalog_metadata WHERE key IN ('rag_settings','rag_settings_version')")
+        drop_row()
+        rag = Rag(self.cat, "http://qdrant")
+        self.assertEqual([p["base_url"] for p in rag.settings()["profiles"]], ["http://gpu/v1"])
+        with self.cat.connection() as db:
+            row = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone()
+            version = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings_version'").fetchone()
+        self.assertEqual(json.loads(row[0])["profiles"][0]["base_url"], "http://gpu/v1")
+        self.assertEqual(version[0], "3")
+        # С строкой YAML больше не перечитывается: правка файла не меняет настройки после рестарта.
+        (self.cat.path.parent / "config.yaml").write_text("servers: []\n", encoding="utf-8")
+        self.assertEqual([p["base_url"] for p in Rag(self.cat, "http://qdrant").settings()["profiles"]],
+                         ["http://gpu/v1"])
+        # Без YAML импортируются defaults/env и тоже персистятся.
+        (self.cat.path.parent / "config.yaml").unlink()
+        drop_row()
+        with patch.dict(os.environ, {"RAG_CHAT_MODEL": "env-chat"}):
+            restarted = Rag(self.cat, "http://qdrant")
+        self.assertEqual(restarted.settings()["chat_model"], "env-chat")
+        with self.cat.connection() as db:
+            row = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone()
+        self.assertEqual(json.loads(row[0])["chat_model"], "env-chat")
+
+    def test_fresh_import_copies_env_api_key_on_unique_model_address(self):
+        with self.cat.connection(write=True) as db:
+            db.execute("DELETE FROM catalog_metadata WHERE key IN ('rag_settings','rag_settings_version')")
+        with patch.dict(os.environ, {"RAG_BASE_URL": "http://model/v1", "RAG_API_KEY": "env-secret"}):
+            saved = Rag(self.cat, "http://qdrant").settings()
+        self.assertEqual(len(saved["profiles"]), 1)
+        self.assertEqual(saved["profiles"][0]["base_url"], "http://model/v1")
+        self.assertEqual(saved["profiles"][0]["api_key"], "env-secret")
+
+    def test_saved_empty_profiles_survives_restart_and_yaml_is_ignored(self):
+        (self.cat.path.parent / "config.yaml").write_text(
+            "servers:\n  - name: GPU\n    address: http://gpu/v1\n", encoding="utf-8")
+        with self.cat.connection(write=True) as db:
+            db.execute("DELETE FROM catalog_metadata WHERE key IN ('rag_settings','rag_settings_version')")
+            db.execute("INSERT OR REPLACE INTO catalog_metadata VALUES ('rag_settings',?)",
+                       (json.dumps({"qdrant_url": "http://qdrant", "embedding_model": "",
+                                    "chat_model": "", "profiles": []}),))
+        self.assertEqual(Rag(self.cat, "http://qdrant").settings()["profiles"], [])
+        self.assertEqual(Rag(self.cat, "http://qdrant").settings()["profiles"], [])
+
+    def test_broken_config_yaml_does_not_break_startup(self):
+        (self.cat.path.parent / "config.yaml").write_text("servers: [", encoding="utf-8")
+        with self.cat.connection(write=True) as db:
+            db.execute("DELETE FROM catalog_metadata WHERE key IN ('rag_settings','rag_settings_version')")
+        rag = Rag(self.cat, "http://qdrant")  # не должно бросать исключение
+        cfg = rag.settings()
+        self.assertEqual([p["base_url"] for p in cfg["profiles"]],
+                         [defaults()["profiles"][0]["base_url"]])
+        with self.cat.connection() as db:
+            row = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone()
+        self.assertIsNotNone(row)
+
+    def test_legacy_row_migration_copies_env_key_only_on_unique_address_match(self):
+        legacy = {"qdrant_url": "http://qdrant", "embedding_model": "", "chat_model": "",
+                  "profiles": [{"name": "A", "base_url": "http://alpha/v1", "api_key": ""},
+                               {"name": "B", "base_url": "http://beta/v1", "api_key": ""}]}
+        with self.cat.connection(write=True) as db:
+            db.execute("DELETE FROM catalog_metadata WHERE key IN ('rag_settings','rag_settings_version')")
+            db.execute("INSERT OR REPLACE INTO catalog_metadata VALUES ('rag_settings',?)",
+                       (json.dumps(legacy),))
+        with patch.dict(os.environ, {"RAG_BASE_URL": "http://alpha/v1", "RAG_API_KEY": "env-secret"}):
+            Rag(self.cat, "http://qdrant")
+        with self.cat.connection() as db:
+            saved = json.loads(db.execute(
+                "SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone()[0])
+            version = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings_version'").fetchone()[0]
+        self.assertEqual(version, "3")
+        self.assertEqual(saved["profiles"][0]["api_key"], "env-secret")
+        self.assertEqual(saved["profiles"][1]["api_key"], "")
+
+    def test_legacy_row_migration_skips_key_when_address_is_ambiguous(self):
+        profile = {"name": "A", "base_url": "http://same/v1", "api_key": ""}
+        legacy = {"qdrant_url": "", "embedding_model": "", "chat_model": "",
+                  "profiles": [dict(profile), dict(profile)]}
+        with self.cat.connection(write=True) as db:
+            db.execute("DELETE FROM catalog_metadata WHERE key IN ('rag_settings','rag_settings_version')")
+            db.execute("INSERT OR REPLACE INTO catalog_metadata VALUES ('rag_settings',?)",
+                       (json.dumps(legacy),))
+        with patch.dict(os.environ, {"RAG_BASE_URL": "http://same/v1", "RAG_API_KEY": "env-secret"}):
+            Rag(self.cat, "http://qdrant")
+        with self.cat.connection() as db:
+            saved = json.loads(db.execute(
+                "SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone()[0])
+            version = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings_version'").fetchone()[0]
+        self.assertEqual(version, "3")
+        self.assertEqual([p["api_key"] for p in saved["profiles"]], ["", ""])
+
+    def test_models_and_indexing_use_only_profile_key_after_migration(self):
+        self.settings["profiles"][0]["api_key"] = ""
+        self.rag.save_settings(self.settings)
+        self.add(self.a, "doc", "source material")
+        with patch.dict(os.environ, {"RAG_BASE_URL": "http://model/v1", "RAG_API_KEY": "env-secret"}):
+            self.assertEqual(self.rag.models(0), ["chat", "embed"])
+            self.assertIsNone(self.services.auth[-1])  # пустой ключ профиля => запрос без Authorization
+            self.assertTrue(self.rag.index_once())
+            self.assertIsNone(self.services.auth[-1])
 
     def test_external_qdrant_unset_switch_isolation_and_credentials(self):
         self.add(self.a, "doc", "Text")

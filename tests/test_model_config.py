@@ -57,20 +57,30 @@ servers:
         self.file.write_text("!!python/object/apply:builtins.print ['untrusted']", encoding="utf-8")
         self.assertEqual(Rag(self.cat, "http://qdrant").settings()["chat_model"], "from-ui")
 
-    def test_explicit_missing_file_and_invalid_input_report_errors(self):
-        self.assertEqual(len(Rag(self.cat, "http://qdrant").settings()["profiles"]), 1)
+    def test_explicit_missing_file_and_invalid_input_fall_back_to_defaults(self):
+        def drop_row():
+            with self.cat.connection(write=True) as db:
+                db.execute("DELETE FROM catalog_metadata WHERE key IN ('rag_settings','rag_settings_version')")
         with patch.dict(os.environ, {"RAG_CONFIG_FILE": str(self.file)}):
-            with self.assertRaisesRegex(ValueError, "не найден"):
-                Rag(self.cat).settings()
-            for raw in ("servers: [", "version: 2\nservers: []", "servers: [5]", "servers: []\nserverz: []",
-                        "servers: [{address: 'http://example.test/v1', active_hour: '08:00-10:00'}]",
-                        "servers: [{address: 'http://example.test/v1', active_hours: '-'}]",
-                        "!!python/object/apply:builtins.print ['ignored']",
-                        "servers: [{address: 'http://example.test/v1', active_hours: '25:00-27:00'}]"):
-                with self.subTest(raw=raw):
-                    self.file.write_text(raw, encoding="utf-8")
-                    with self.assertRaises(ValueError):
-                        Rag(self.cat).settings()
+            # Явно заданный файл отсутствует: старт продолжается, настройки по умолчанию.
+            with self.assertLogs(level="WARNING"):
+                cfg = Rag(self.cat, "http://qdrant").settings()
+        self.assertEqual(len(cfg["profiles"]), 1)
+        for raw in ("servers: [", "version: 2\nservers: []", "servers: [5]", "servers: []\nserverz: []",
+                    "servers: [{address: 'http://example.test/v1', active_hour: '08:00-10:00'}]",
+                    "servers: [{address: 'http://example.test/v1', active_hours: '-'}]",
+                    "!!python/object/apply:builtins.print ['ignored']",
+                    "servers: [{address: 'http://example.test/v1', active_hours: '25:00-27:00'}]"):
+            with self.subTest(raw=raw):
+                self.file.write_text(raw, encoding="utf-8")
+                drop_row()
+                with self.assertLogs(level="WARNING"):
+                    cfg = Rag(self.cat, "http://qdrant").settings()
+                self.assertEqual(len(cfg["profiles"]), 1)
+                # Рабочие настройки сохранены в SQLite и переживают рестарт.
+                with self.cat.connection() as db:
+                    self.assertIsNotNone(db.execute(
+                        "SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone())
 
     def test_last_observed_status_does_not_permanently_disable_a_server(self):
         self.file.write_text("servers:\n  - address: http://example.test/v1\n    status: offline\n"

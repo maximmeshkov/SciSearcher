@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 class MinerUHTTPError(ValueError):
     def __init__(self, status, detail):
@@ -132,7 +132,10 @@ class MinerU:
 
     def _call(self, method, url, body=None, headers=None):
         headers = dict(headers or {})
-        if self.api_key:
+        # The profile key belongs to the API origin only: upload/result links may live on a store host.
+        origin, api = urlsplit(url), urlsplit(self.url)
+        if self.api_key and (origin.scheme, origin.netloc) == (api.scheme, api.netloc) \
+                and not any(name.lower() == "authorization" for name in headers):
             headers["Authorization"] = "Bearer " + self.api_key
         request = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:

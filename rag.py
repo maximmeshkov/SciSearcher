@@ -8,8 +8,6 @@ import re
 import threading
 import time
 import uuid
-from copy import deepcopy
-from functools import cached_property
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 from urllib.error import HTTPError, URLError
@@ -81,6 +79,10 @@ def model_base():
     return os.getenv("RAG_BASE_URL", "http://host.docker.internal:1234/v1").rstrip("/")
 
 
+# version 2: settings live in the catalog row; version 3: env MinerU config moved into profiles.
+SETTINGS_VERSION = 3
+
+
 def defaults():
     embedding = os.getenv("RAG_EMBEDDING_MODEL", "")
     chat = os.getenv("RAG_CHAT_MODEL", "")
@@ -88,7 +90,8 @@ def defaults():
     mineru_model = os.getenv("MINERU_MODEL", "")
     return {"embedding_model": embedding, "chat_model": chat, "profiles": [
         {"name": "LM Studio", "base_url": model_base(), "api_key": "", "embedding_model": embedding, "chat_model": chat,
-         "mineru_url": mineru_url, "mineru_model": mineru_model,
+         "mineru_url": mineru_url, "mineru_model": mineru_model, "mineru_api_key": "", "mineru_tier": "",
+         "mineru_concurrency": 1,
          "priority": 10, "concurrency": 1, "chat_mode": "openai", "max_tokens": 768, "enabled": True,
          "days": list(range(7)), "start": "", "end": "", "timezone": "Europe/Moscow"}]}
 
@@ -122,10 +125,16 @@ def clean_settings(data):
         p = {key: string(raw, key) for key in ("name", "embedding_model", "chat_model", "mineru_model", "start", "end", "timezone")}
         p["api_key"] = string(raw, "api_key")
         p["base_url"] = string(raw, "base_url", 1000).rstrip("/")
-        u = urlsplit(p["base_url"])
-        if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password or u.query or u.fragment:
-            raise ValueError("Нужен HTTP(S) адрес OpenAI-совместимого API без логина, пароля и query.")
         p["mineru_url"] = string(raw, "mineru_url", 1000).rstrip("/")
+        p["mineru_api_key"] = string(raw, "mineru_api_key")
+        p["mineru_tier"] = string(raw, "mineru_tier", 40)
+        p["mineru_concurrency"] = raw.get("mineru_concurrency", 1)
+        if p["base_url"]:
+            u = urlsplit(p["base_url"])
+            if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password or u.query or u.fragment:
+                raise ValueError("Нужен HTTP(S) адрес OpenAI-совместимого API без логина, пароля и query.")
+        elif not p["mineru_url"]:
+            raise ValueError("Профилю нужны HTTP(S) адрес модели или адрес MinerU.")
         if p["mineru_url"]:
             mu = urlsplit(p["mineru_url"])
             if mu.scheme not in ("http", "https") or not mu.hostname or mu.username or mu.password \
@@ -133,6 +142,8 @@ def clean_settings(data):
                 raise ValueError("Нужен HTTP(S) адрес MinerU без логина, пароля и query.")
         p["priority"] = raw.get("priority", 10)
         p["concurrency"] = raw.get("concurrency", 1)
+        if type(p["mineru_concurrency"]) is not int or not 1 <= p["mineru_concurrency"] <= 16:
+            raise ValueError("Число параллельных запросов MinerU должно быть от 1 до 16.")
         p["chat_mode"] = raw.get("chat_mode", "openai")
         p["max_tokens"] = raw.get("max_tokens", 768)
         if p["chat_mode"] not in ("openai", "lmstudio_fast"):
@@ -158,7 +169,8 @@ def clean_settings(data):
             if (p["start"] == p["end"] or
                     not all(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", p[k]) for k in ("start", "end"))):
                 raise ValueError("Задайте обе границы окна ЧЧ:ММ или оставьте обе пустыми.")
-        p["name"] = p["name"] or u.netloc
+        p["name"] = p["name"] or (urlsplit(p["base_url"]).netloc if p["base_url"] else "") \
+            or (urlsplit(p["mineru_url"]).netloc if p["mineru_url"] else "")
         profiles.append(p)
     return {"qdrant_url": qdrant_address(data.get("qdrant_url","")),
             "embedding_model": string(data, "embedding_model"), "chat_model": string(data, "chat_model"),
@@ -222,19 +234,122 @@ class Rag:
         self._wake = threading.Event()
         with catalog.connection() as db:
             db.executescript(SCHEMA)
+        self._bootstrap_settings()
 
-    @cached_property
-    def _initial_settings(self):
+    def _store(self, key, value):
+        with self.catalog.connection(write=True) as db:
+            db.execute("INSERT OR REPLACE INTO catalog_metadata VALUES (?,?)", (key, value))
+
+    def _store_settings(self, settings):
+        """Persist settings and their version in one transaction: a crash cannot leave a half migration."""
+        with self.catalog.connection(write=True) as db:
+            db.execute("INSERT OR REPLACE INTO catalog_metadata VALUES ('rag_settings',?)",
+                       (json.dumps(settings),))
+            db.execute("INSERT OR REPLACE INTO catalog_metadata VALUES ('rag_settings_version',?)",
+                       (str(SETTINGS_VERSION),))
+
+    def _copy_env_key(self, settings):
+        """RAG_API_KEY belongs to exactly one profile with the env model address; otherwise leave keys alone."""
+        key = os.getenv("RAG_API_KEY", "")
+        if not key:
+            return settings
+        matches = [p for p in settings["profiles"] if p.get("base_url") == model_base()]
+        if len(matches) == 1 and not matches[0].get("api_key"):
+            matches[0]["api_key"] = key
+        return settings
+
+    def _bootstrap_settings(self):
+        """Единственный рабочий источник — строка rag_settings: при отсутствии импортируется из YAML/env,
+        строка версии ниже текущей мигрирует один раз. YAML не читается, если строка уже есть."""
+        with self.catalog.connection() as db:
+            row = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone()
+            version = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings_version'").fetchone()
+        if row:
+            if not version or int(version[0]) < SETTINGS_VERSION:
+                self._migrate_settings(json.loads(row[0]), int(version[0]) if version else 1)
+        else:
+            self._import_settings()
+
+    def _import_settings(self):
+        """Однократный первичный импорт: config.yaml, иначе defaults()/env. Результат сохраняется в SQLite."""
         base = defaults()
-        configured = read_model_profiles(self.catalog.path.parent, base)
-        if configured is None:
-            return base
-        return clean_settings(dict(configured, qdrant_url=self._default_qdrant))
+        try:
+            configured = read_model_profiles(self.catalog.path.parent, base)
+            settings = base if configured is None else \
+                clean_settings(dict(configured, qdrant_url=self._default_qdrant))
+        except Exception as error:  # Битый YAML не должен валить старт приложения.
+            logging.warning("Файл настройки моделей пропущен, используются настройки по умолчанию: %s", error)
+            settings = clean_settings(dict(base, qdrant_url=self._default_qdrant))
+        settings = self._migrate_env(settings)
+        settings.setdefault("qdrant_url", self._default_qdrant)
+        settings = self._copy_env_key(settings)
+        self._store_settings(settings)
+        return settings
+
+    def _migrate_settings(self, settings, version=1):
+        """Одноразовая миграция строки: RAG_API_KEY — только при уникальном совпадении адреса (v1→2),
+        затем перенос MinerU из env в профили (v2→3)."""
+        if version < 2:
+            settings = self._copy_env_key(settings)
+        if version < 3:
+            settings = self._migrate_env(settings)
+        settings.setdefault("qdrant_url", self._default_qdrant)
+        self._store_settings(settings)
+        return settings
+
+    @staticmethod
+    def _migrate_env(settings):
+        """Старая env-конфигурация MinerU переносится в профиль один раз: к профилю с тем же адресом
+        модели, иначе к единственному профилю, иначе создаётся профиль только с MinerU.
+        MINERU_TIMEOUT_HOURS — операционный таймаут, в профиль не переносится."""
+        url = os.getenv("MINERU_URL", "").strip().rstrip("/")
+        profiles = settings.setdefault("profiles", [])
+        model = os.getenv("MINERU_MODEL", "").strip()
+        tier = os.getenv("MINERU_TIER", "").strip()
+        api_key = os.getenv("MINERU_API_KEY", "").strip()
+        if not url:
+            # Old MINERU_TIER/MODEL/API_KEY without a URL: keep them on the one profile that uses MinerU.
+            targets = [p for p in profiles if p.get("mineru_url")] or \
+                      [p for p in profiles if p.get("base_url") == model_base()]
+            if len(targets) == 1:
+                target = targets[0]
+                target["mineru_model"] = target.get("mineru_model") or model
+                target["mineru_tier"] = target.get("mineru_tier") or tier
+                target["mineru_api_key"] = target.get("mineru_api_key") or api_key
+            return settings
+        # A profile that already points at this MinerU wins: env is only a seed.
+        current = next((p for p in profiles if p.get("mineru_url") == url), None)
+        if current is None and any(p.get("mineru_url") for p in profiles):
+            return settings
+        target = current
+        if target is None:
+            matches = [p for p in profiles if p.get("base_url") == model_base() and not p.get("mineru_url")]
+            enabled = [p for p in matches if p.get("enabled")]
+            if len(enabled) == 1:
+                target = enabled[0]
+            elif len(matches) == 1:
+                target = matches[0]
+        if target is None and len(profiles) == 1 and not profiles[0].get("mineru_url") and profiles[0].get("enabled"):
+            target = profiles[0]
+        if target is None:
+            target = {"name": "MinerU", "base_url": "", "api_key": "", "embedding_model": "",
+                      "chat_model": "", "priority": 10, "concurrency": 1, "chat_mode": "openai",
+                      "max_tokens": 768, "enabled": True, "days": list(range(7)), "start": "",
+                      "end": "", "timezone": "Europe/Moscow"}
+            if len(profiles) >= 32:  # clean_settings accepts up to 32 profiles: do not overflow
+                target = profiles[0] if profiles else target
+            else:
+                profiles.append(target)
+        target["mineru_url"] = url
+        target["mineru_model"] = target.get("mineru_model") or model
+        target["mineru_tier"] = target.get("mineru_tier") or tier
+        target["mineru_api_key"] = target.get("mineru_api_key") or api_key
+        return settings
 
     def settings(self):
         with self.catalog.connection() as db:
             row = db.execute("SELECT value FROM catalog_metadata WHERE key='rag_settings'").fetchone()
-        settings = json.loads(row[0]) if row else deepcopy(self._initial_settings)
+        settings = json.loads(row[0]) if row else self._import_settings()
         return {"qdrant_url": self._default_qdrant, **settings}
 
     def save_settings(self, data):
@@ -256,7 +371,9 @@ class Rag:
         if type(profile_index) is not int or not 0 <= profile_index < len(profiles):
             raise ValueError("Профиль не найден.")
         url = profiles[profile_index]["base_url"]
-        secret = profiles[profile_index].get("api_key") or (os.getenv("RAG_API_KEY") if url == model_base() else "")
+        if not url:
+            return []
+        secret = profiles[profile_index].get("api_key") or ""
         result = http_json("GET", url + "/models", timeout=10,
                            headers={"Authorization": f"Bearer {secret}"} if secret else {})
         try:
@@ -267,7 +384,9 @@ class Rag:
     def mineru_endpoints(self, now=None):
         """MinerU servers of the profiles inside their working window, by priority (lowest first)."""
         profiles = sorted(self.settings()["profiles"], key=lambda p: p["priority"])
-        return [{"url": p["mineru_url"], "model": p.get("mineru_model", ""), "name": p.get("name", "")}
+        return [{"url": p["mineru_url"], "model": p.get("mineru_model", ""), "name": p.get("name", ""),
+                 "api_key": p.get("mineru_api_key", ""), "tier": p.get("mineru_tier", ""),
+                 "concurrency": p.get("mineru_concurrency", 1)}
                 for p in profiles if p.get("enabled") and p.get("mineru_url") and in_window(p, now)]
 
     def _prefix(self, url):
@@ -335,13 +454,13 @@ class Rag:
         now = datetime.now(timezone.utc)
         profiles = sorted(settings["profiles"], key=lambda p: p["priority"])
         return list(dict.fromkeys(p["embedding_model"] for p in profiles
-                                  if p["enabled"] and p["embedding_model"] and
+                                  if p["enabled"] and p.get("base_url") and p["embedding_model"] and
                                   (not active_only or in_window(p, now))))
 
     def _model(self, settings, role, model, route, payload, decode, *, strict=True,
                background=False, wait_for_slot=True):
         key = role + "_model"
-        enabled = [p for p in settings["profiles"] if p["enabled"]]
+        enabled = [p for p in settings["profiles"] if p["enabled"] and p.get("base_url")]
         candidates = [p for p in enabled if p[key] and (not strict or p[key] == model) and in_window(p)]
         if strict and not any(p[key] == model for p in enabled):
             name = "эмбеддингов" if role == "embedding" else "ответа"
@@ -390,7 +509,7 @@ class Rag:
                 self._active[url] = self._active.get(url, 0) + 1
                 self._active_models[model_slot] = self._active_models.get(model_slot, 0) + 1
             try:
-                secret = p.get("api_key") or (os.getenv("RAG_API_KEY") if p["base_url"] == model_base() else "")
+                secret = p.get("api_key") or ""
                 headers = {"Authorization": f"Bearer {secret}"} if secret else {}
                 if role == "chat" and p.get("chat_mode") == "lmstudio_fast":
                     # LM Studio exposes per-request reasoning control on its native endpoint.

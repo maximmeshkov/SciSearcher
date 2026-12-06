@@ -139,12 +139,18 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(self.checkpoint_count(), 0)
 
     def test_replacement_purge_and_profiles_do_not_reuse_unrelated_remote_tasks(self):
+        # A task owned by (server, tier) stays with that owner; once it is released,
+        # another server or tier issues its own task instead of reusing the old one.
         for tag, data, server, tier in (("1", b"%PDF-original", "http://mineru", "basic"),
                 ("2", b"%PDF-new", "http://mineru", "basic"), ("3", b"%PDF-new", "http://other", "basic"),
                 ("4", b"%PDF-new", "http://other", "standard")):
             if tag == "2":
                 self.replace(data)
                 self.assertEqual(self.checkpoint_count(), 0)
+            if tag in ("3", "4"):
+                # The previous owner released its task, so the queue is free for a new server.
+                with self.cat.connection(write=True) as db:
+                    db.execute("DELETE FROM mineru_tasks WHERE article_id=?", (self.aid,))
             self.restart(server, tier)
             self.remote.interrupt = "after upload"
             self.assertFalse(self.indexer.parse_next())

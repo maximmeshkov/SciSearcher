@@ -190,6 +190,8 @@ class Catalog:
             db.execute("""INSERT OR IGNORE INTO catalog_metadata
                 SELECT 'last_article_id', COALESCE(MAX(id), 0) FROM articles""")
             db.execute("UPDATE runs SET status = 'queued' WHERE status = 'running'")
+            # A process restart releases claims left by a crashed worker; the task IDs survive.
+            db.execute("UPDATE parse_queue SET status = 'pending' WHERE status = 'parsing'")
         self._move_blobs_to_files()
         self.folders = path.parent / "articles"
         with self.connection(write=True) as db:
@@ -600,11 +602,12 @@ class Catalog:
         """Prepare the active parser; paused remote checkpoints survive a period without MinerU."""
         with self.connection(write=True) as db:
             if not mineru:
-                db.execute("UPDATE parse_queue SET status='paused' WHERE status<>'paused'")
+                # Keep an in-flight claim as 'parsing': a re-enabled profile must not claim it twice.
+                db.execute("UPDATE parse_queue SET status='paused' WHERE status IN ('pending','failed')")
                 return
             db.execute("""DELETE FROM parse_queue WHERE status='paused' AND article_id IN
                 (SELECT id FROM articles WHERE body_format IN ('mineru','xml','md','txt'))""")
-            db.execute("UPDATE parse_queue SET status = 'pending' WHERE status IN ('parsing','paused')")
+            db.execute("UPDATE parse_queue SET status='pending' WHERE status='paused'")
             return db.execute(f"""INSERT OR IGNORE INTO parse_queue (article_id, status, retry_at)
                 SELECT DISTINCT f.article_id, 'pending', ? FROM attachments f JOIN articles a ON a.id = f.article_id
                 WHERE {LOCAL_FILE} AND a.body_format NOT IN ('mineru', 'xml', 'md', 'txt')
@@ -634,20 +637,46 @@ class Catalog:
         if updated and not retry_read:
             self._sync_files()
 
-    def next_parse(self, *, server="", tier=""):
+    def next_parse(self, *, server="", tier="", active_servers=None):
         """Take the oldest due article from the parse queue: (article_id, format, digest) or None.
 
         An article with both a PDF and a DjVu file is parsed from the PDF.
-        """
+        When a server is named, a task already owned by another server is left for that server,
+        so an interrupted parse resumes on its owner instead of migrating; a matching owner wins.
+        With active_servers, an owner that is no longer active does not block the others."""
         with self.connection(write=True) as db:
-            row = db.execute(f"""SELECT q.article_id, f.format, f.digest FROM parse_queue q JOIN attachments f
+            candidates = db.execute(f"""SELECT q.article_id, f.format, f.digest FROM parse_queue q JOIN attachments f
                 ON f.article_id = q.article_id AND {LOCAL_FILE} JOIN articles a ON a.id=q.article_id
                 WHERE q.status IN ('pending', 'failed') AND q.retry_at <= ?
                 AND EXISTS(SELECT 1 FROM visible_memberships m WHERE m.article_id=q.article_id)
                 ORDER BY EXISTS(SELECT 1 FROM mineru_tasks t WHERE t.article_id=q.article_id AND
                     t.digest=f.digest AND t.server=? AND t.tier=?) DESC,
-                    (a.body <> ''), q.retry_at, q.article_id, f.format DESC LIMIT 1""",
-                (now(), server, tier)).fetchone()
+                    (a.body <> ''), q.retry_at, q.article_id, f.format DESC""",
+                (now(), server, tier)).fetchall()
+            owners = {}
+            for row in db.execute("SELECT article_id, digest, server, tier FROM mineru_tasks"):
+                owners.setdefault((row[0], row[1]), []).append((row[2], row[3]))
+            main_digest = {}
+            for article_id, digest in db.execute(f"""SELECT f.article_id, f.digest FROM attachments f
+                    WHERE {LOCAL_FILE} ORDER BY CASE f.format WHEN 'pdf' THEN 0 WHEN 'djvu' THEN 1 ELSE 2 END"""):
+                main_digest.setdefault(article_id, digest)
+            def matches(candidate):
+                """A task owned by another (server, tier) stays with it; only the owner claims it.
+                Ownership follows the article's main input (PDF when both PDF and DjVu exist)."""
+                digest = main_digest.get(candidate[0], candidate[2])
+                tasks = owners.get((candidate[0], digest), ())
+                if not tasks:
+                    return True  # no task yet: any server may claim it
+                if not server:
+                    return True
+                if active_servers is not None:
+                    relevant = [owner for owner in tasks if owner[0] in active_servers]
+                    if not relevant:
+                        return True  # a stale owner that is no longer active
+                return any(owner == (server, tier) for owner in tasks)
+            # The SQL order already prefers a task owned by exactly this (server, tier);
+            # the filter below only drops tasks owned by somebody else.
+            row = next((c for c in candidates if matches(c)), None)
             if row:
                 db.execute("UPDATE parse_queue SET status = 'parsing' WHERE article_id = ?", (row[0],))
         return tuple(row) if row else None
@@ -657,6 +686,11 @@ class Catalog:
         row = db.execute("""SELECT digest FROM attachments WHERE article_id=? AND format IN ('pdf','djvu')
             ORDER BY format DESC LIMIT 1""", (article_id,)).fetchone()
         return row is not None and row[0] == digest
+
+    def forget_parse_tasks(self, article_id):
+        """Explicit reparse releases old remote checkpoints; a new profile is not blocked by a deleted owner."""
+        with self.connection(write=True) as db:
+            db.execute("DELETE FROM mineru_tasks WHERE article_id=?", (article_id,))
 
     def mineru_task(self, key, *, created=None):
         """Persist the remote ID before any upload. Concurrent claims agree on a single registered task."""
