@@ -296,12 +296,10 @@
           <p class="secondary">Укажи адрес REST API отдельного контейнера, доступный с NAS. До подключения Qdrant SciSearcher продолжит собирать статьи. После подключения полные тексты поступят в индекс.</p>
         </section>
         <section class="settings-section">
-          <h3>Модели по умолчанию</h3>
+          <h3>Модель эмбеддингов</h3>
           <div class="form-grid">
             <label>Предпочтительная модель эмбеддингов <input id="embedding-model" type="text" autocomplete="off">
               <select id="embedding-choices" aria-label="Выбрать предпочтительную модель эмбеддингов из профилей" hidden></select></label>
-            <label>Предпочтительная модель ответа <input id="chat-model" type="text" autocomplete="off">
-              <select id="chat-choices" aria-label="Выбрать модель ответа из профилей" hidden></select></label>
           </div>
           <p class="secondary">Для каждой модели эмбеддингов из включённых профилей строится свой индекс по расписанию сервера. Поиск может использовать другую доступную модель и её индекс.</p>
           <p id="model-routing-note" class="secondary" role="status" hidden></p>

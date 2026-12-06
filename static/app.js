@@ -1286,25 +1286,19 @@ function populateModelSelect(select, values) {
 
 function refreshModelSuggestions() {
   const rows = [...byId("model-profiles").children].filter((row) => row.querySelector('[name="enabled"]').checked);
-  const notes = [];
-  for (const role of ["embedding", "chat"]) {
-    const names = new Set(rows.map((row) => row.querySelector('[name="' + role + '_model"]').value.trim()).filter(Boolean));
-    populateModelSelect(byId(role + "-choices"), [...names]);
-    const preferred = byId(role + "-model").value.trim();
-    if (preferred && !names.has(preferred)) notes.push(role === "embedding"
-      ? "Для предпочтительной модели эмбеддингов «" + preferred + "» нет включённого профиля. Поиск использует другие доступные модели."
-      : "Для модели ответа «" + preferred + "» нет включённого профиля. Ответ может дать другая доступная модель.");
-  }
-  show(byId("model-routing-note"), notes.join(" "), "secondary");
+  const names = new Set(rows.map((row) => row.querySelector('[name="embedding_model"]').value.trim()).filter(Boolean));
+  populateModelSelect(byId("embedding-choices"), [...names]);
+  const preferred = byId("embedding-model").value.trim();
+  show(byId("model-routing-note"), preferred && !names.has(preferred)
+    ? "Для предпочтительной модели эмбеддингов «" + preferred + "» нет включённого профиля. Поиск использует другие доступные модели."
+    : "", "secondary");
 }
 
-for (const role of ["embedding", "chat"]) {
-  byId(role + "-choices").addEventListener("change", (event) => {
-    if (event.target.value) byId(role + "-model").value = event.target.value;
-    refreshModelSuggestions();
-  });
-  byId(role + "-model").addEventListener("input", refreshModelSuggestions);
-}
+byId("embedding-choices").addEventListener("change", (event) => {
+  if (event.target.value) byId("embedding-model").value = event.target.value;
+  refreshModelSuggestions();
+});
+byId("embedding-model").addEventListener("input", refreshModelSuggestions);
 function addProfile(profile, savedIndex) {
   const row = byId("profile-template").content.firstElementChild.cloneNode(true);
   profile ||= {
@@ -1418,7 +1412,6 @@ async function showModels() {
     if (!dialog.open || request !== modelsRequest) return;
     updateModelChoices(settings);
     byId("embedding-model").value = settings.embedding_model;
-    byId("chat-model").value = settings.chat_model;
     byId("qdrant-url").value = settings.qdrant_url || "";
     settings.profiles.forEach((profile, index) => addProfile(profile, index));
     refreshModelSuggestions();
@@ -1435,7 +1428,6 @@ async function saveModels(event) {
   event.preventDefault();
   const payload = {
     embedding_model: byId("embedding-model").value.trim(),
-    chat_model: byId("chat-model").value.trim(),
     qdrant_url: byId("qdrant-url").value.trim(),
     profiles: [...byId("model-profiles").children].map(readProfile),
   };

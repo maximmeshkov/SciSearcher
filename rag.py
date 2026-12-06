@@ -814,6 +814,14 @@ class Rag:
                 "passages": [self._source(article, p) for p in items[:8]],
                 "next_offset": offset + 8 if len(items) > 8 else None}
 
+    def _preferred_chat_model(self, settings):
+        """The chat model of the highest-priority enabled profile inside its window."""
+        for profile in sorted(settings["profiles"], key=lambda p: p["priority"]):
+            if profile.get("enabled") and profile.get("chat_model") and in_window(profile):
+                return profile["chat_model"]
+        return next((p["chat_model"] for p in sorted(settings["profiles"], key=lambda p: p["priority"])
+                     if p.get("enabled") and p.get("chat_model")), "")
+
     def ask(self, library_id, query, limit=5, model=None):
         if model is not None and (not isinstance(model, str) or len(model) > 200):
             raise ValueError("Некорректная модель ответа.")
@@ -833,8 +841,9 @@ class Rag:
             if not isinstance(answer, str) or not answer.strip():
                 raise ValueError("empty answer")
             return answer.strip()
-        answer, used = self._model(settings, "chat", model or settings["chat_model"], "chat/completions",
-                                   {"messages":messages,"temperature":0.1}, decode, strict=bool(model))
+        answer, used = self._model(settings, "chat", model or self._preferred_chat_model(settings),
+                                   "chat/completions", {"messages":messages,"temperature":0.1}, decode,
+                                   strict=bool(model))
         with self.catalog.connection() as db:
             db.execute("BEGIN")
             for s in sources:
